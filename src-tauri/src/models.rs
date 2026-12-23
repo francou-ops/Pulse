@@ -22,7 +22,7 @@ impl StreamingQuality {
             Self::Original => None,
             Self::Mp3_320 => Some(("mp3", "320")),
             Self::Mp3_192 => Some(("mp3", "192")),
-            Self::Opus160 => Some(("opus", "160")),
+            Self::Opus160 => Some(("ogg", "160")),
         }
     }
 
@@ -31,7 +31,7 @@ impl StreamingQuality {
             Self::Original => "Original",
             Self::Mp3_320 => "MP3 320",
             Self::Mp3_192 => "MP3 192",
-            Self::Opus160 => "Opus 160",
+            Self::Opus160 => "OGG 160",
         }
     }
 }
