@@ -37,8 +37,8 @@ jobs:
             echo "sdkmanager not found under $SDK" && exit 1
           fi
           yes | "$CMDLINE" --licenses > /dev/null || true
-          "$CMDLINE" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
-          echo "NDK_HOME=$SDK/ndk/26.3.11579264" >> $GITHUB_ENV
+          "$CMDLINE" "ndk;27.2.12479018" "platforms;android-34" "build-tools;34.0.0"
+          echo "NDK_HOME=$SDK/ndk/27.2.12479018" >> $GITHUB_ENV
 
       - name: Setup Rust (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
