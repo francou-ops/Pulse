@@ -158,7 +158,7 @@ export function DownloadsView({
                 }
                 className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-white/10"
               >
-                <CoverArt coverArtId={item.song.coverArt} alt={item.song.title} size={96} className="h-full w-full object-cover" />
+                <CoverArt coverId={item.song.coverArt} alt={item.song.title} size={96} className="h-full w-full object-cover" />
                 <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition group-hover:opacity-100">
                   <Play className="h-4 w-4 fill-white text-white" />
                 </span>
