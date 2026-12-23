@@ -22,6 +22,7 @@ fn main() {
             );
         }
         println!("cargo:rustc-link-lib=dylib=c++_shared");
+        println!("cargo:rustc-link-lib=dylib=c");
     }
     tauri_build::build()
 }

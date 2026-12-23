@@ -135,8 +135,12 @@ jobs:
           echo "--- getauxval symbol status ---"
           "$NM" -D "$SO" | grep -E "getauxval|init_have_lse_atomics" || true
           "$NM" "$SO" | grep -E " [Tt] (getauxval|init_have_lse_atomics)$" || true
+          if "$NM" "$SO" | grep -q "__libc_shared_globals"; then
+            echo "ERROR: static libc.a (__libc_shared_globals) was linked into $SO!"
+            exit 1
+          fi
           test -f src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
-          echo "OK: libc++_shared.so bundled for arm64-v8a"
+          echo "OK: libc++_shared.so bundled and no static libc.a linked"
 
       - name: Sign APK and AAB with upload keystore
         if: steps.keystore.outputs.signed == 'true'
