@@ -1,0 +1,128 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Album,
+  AlbumDetail,
+  AppConfig,
+  Artist,
+  ArtistDetail,
+  CacheStats,
+  ConnectionStatus,
+  CoverArtPayload,
+  HomeData,
+  LyricsPayload,
+  PlaybackState,
+  Playlist,
+  PlaylistDetail,
+  RepeatMode,
+  SearchResults,
+  Song,
+  StarredData,
+  StreamingQuality,
+} from "./types";
+
+// Tiny in-memory LRU cache (max 64 entries) to keep WebView RAM ultra-low
+const MEMORY_COVER_LIMIT = 64;
+const memoryCoverCache = new Map<string, CoverArtPayload>();
+const pendingCovers = new Map<string, Promise<CoverArtPayload>>();
+
+export function clearMemoryCoverCache() {
+  memoryCoverCache.clear();
+}
+
+export async function fetchCoverArt(
+  coverId: string,
+  size = 480
+): Promise<CoverArtPayload> {
+  const key = `${coverId}_${size}`;
+  const hit = memoryCoverCache.get(key);
+  if (hit) {
+    // Refresh LRU order
+    memoryCoverCache.delete(key);
+    memoryCoverCache.set(key, hit);
+    return hit;
+  }
+  const existing = pendingCovers.get(key);
+  if (existing) return existing;
+
+  const promise = invoke<CoverArtPayload>("get_cover_art", {
+    coverId,
+    size,
+  })
+    .then((payload) => {
+      if (memoryCoverCache.size >= MEMORY_COVER_LIMIT) {
+        const oldestKey = memoryCoverCache.keys().next().value;
+        if (oldestKey) memoryCoverCache.delete(oldestKey);
+      }
+      memoryCoverCache.set(key, payload);
+      return payload;
+    })
+    .finally(() => {
+      pendingCovers.delete(key);
+    });
+
+  pendingCovers.set(key, promise);
+  return promise;
+}
+
+export const api = {
+  getConfig: () => invoke<AppConfig>("get_config"),
+  restoreSession: () => invoke<ConnectionStatus>("restore_session"),
+  connectServer: (serverUrl: string, username: string, password: string) =>
+    invoke<ConnectionStatus>("connect_server", {
+      serverUrl,
+      username,
+      password,
+    }),
+  logout: () => invoke<void>("logout"),
+  updateSettings: (
+    streamingQuality: StreamingQuality,
+    lrclibEnabled: boolean,
+    scrobbleEnabled: boolean
+  ) =>
+    invoke<AppConfig>("update_settings", {
+      streamingQuality,
+      lrclibEnabled,
+      scrobbleEnabled,
+    }),
+  pingServer: () => invoke<string>("ping_server"),
+  getHome: () => invoke<HomeData>("get_home"),
+  getAlbums: (listType = "alphabeticalByName", size = 100, offset = 0) =>
+    invoke<Album[]>("get_albums", { listType, size, offset }),
+  getAlbum: (id: string) => invoke<AlbumDetail>("get_album", { id }),
+  getArtists: () => invoke<Artist[]>("get_artists"),
+  getArtist: (id: string) => invoke<ArtistDetail>("get_artist", { id }),
+  getPlaylists: () => invoke<Playlist[]>("get_playlists"),
+  getPlaylist: (id: string) => invoke<PlaylistDetail>("get_playlist", { id }),
+  getStarred: () => invoke<StarredData>("get_starred"),
+  toggleStar: (
+    id: string,
+    kind: "song" | "album" | "artist",
+    starred: boolean
+  ) => invoke<void>("toggle_star", { id, kind, starred }),
+  searchLibrary: (query: string) =>
+    invoke<SearchResults>("search_library", { query }),
+  getLyrics: (song: Song) => invoke<LyricsPayload>("get_lyrics", { song }),
+  getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
+  clearCache: async () => {
+    clearMemoryCoverCache();
+    await invoke<void>("clear_cache");
+  },
+  getPlaybackState: () => invoke<PlaybackState>("get_playback_state"),
+  playQueue: (songs: Song[], startIndex: number) =>
+    invoke<void>("play_queue", { songs, startIndex }),
+  playQueueIndex: (index: number) =>
+    invoke<void>("play_queue_index", { index }),
+  enqueueSong: (song: Song) => invoke<void>("enqueue_song", { song }),
+  togglePause: () => invoke<void>("toggle_pause"),
+  nextTrack: () => invoke<void>("next_track"),
+  prevTrack: () => invoke<void>("prev_track"),
+  seekTo: (seconds: number) => invoke<void>("seek_to", { seconds }),
+  setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
+  setShuffle: (enabled: boolean) => invoke<void>("set_shuffle", { enabled }),
+  setRepeat: (mode: RepeatMode) => invoke<void>("set_repeat", { mode }),
+  removeFromQueue: (index: number) =>
+    invoke<void>("remove_from_queue", { index }),
+  moveQueueItem: (from: number, to: number) =>
+    invoke<void>("move_queue_item", { from, to }),
+  clearQueue: () => invoke<void>("clear_queue"),
+};

@@ -1,0 +1,319 @@
+import { useEffect, useState } from "react";
+import {
+  Heart,
+  ListMusic,
+  Loader2,
+  Mic2,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import type { PlaybackState, RepeatMode, Song } from "../types";
+import { formatAudioBadge, formatDuration } from "../utils";
+import { CoverArt } from "./CoverArt";
+
+interface PlayerBarProps {
+  playback: PlaybackState;
+  showLyrics: boolean;
+  showQueue: boolean;
+  onTogglePause: () => void;
+  onNext: () => void;
+  onPrev: () => void;
+  onSeek: (secs: number) => void;
+  onVolume: (vol: number) => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: (next: RepeatMode) => void;
+  onToggleStar: (song: Song) => void;
+  onToggleLyrics: () => void;
+  onToggleQueue: () => void;
+  onAccent: (rgb: string) => void;
+}
+
+export function PlayerBar({
+  playback,
+  showLyrics,
+  showQueue,
+  onTogglePause,
+  onNext,
+  onPrev,
+  onSeek,
+  onVolume,
+  onToggleShuffle,
+  onCycleRepeat,
+  onToggleStar,
+  onToggleLyrics,
+  onToggleQueue,
+  onAccent,
+}: PlayerBarProps) {
+  const song = playback.currentSong;
+  const [seeking, setSeeking] = useState(false);
+  const [draftPos, setDraftPos] = useState(0);
+  const [mutedPrev, setMutedPrev] = useState(0.8);
+
+  const displayedPos = seeking ? draftPos : playback.positionSecs;
+  const duration = playback.durationSecs || song?.duration || 0;
+  const progressPct = duration > 0 ? Math.min(100, (displayedPos / duration) * 100) : 0;
+  const badge = formatAudioBadge(song, playback.qualityLabel);
+
+  useEffect(() => {
+    if (!seeking) {
+      setDraftPos(playback.positionSecs);
+    }
+  }, [playback.positionSecs, seeking]);
+
+  const nextRepeat: RepeatMode =
+    playback.repeat === "off"
+      ? "all"
+      : playback.repeat === "all"
+        ? "one"
+        : "off";
+
+  function handleMuteToggle() {
+    if (playback.volume > 0.001) {
+      setMutedPrev(playback.volume);
+      onVolume(0);
+    } else {
+      onVolume(mutedPrev > 0.05 ? mutedPrev : 0.8);
+    }
+  }
+
+  return (
+    <footer className="relative z-30 flex h-[78px] shrink-0 items-center justify-between gap-4 border-t border-white/[0.06] bg-[#111117]/90 px-4 backdrop-blur-2xl">
+      {/* Subtle accent tint along top edge */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-40 transition-colors duration-700"
+        style={{
+          background: `linear-gradient(90deg, transparent, rgba(var(--accent-rgb), 0.7), transparent)`,
+        }}
+      />
+
+      {/* Left: Now Playing */}
+      <div className="flex w-[28%] min-w-[200px] items-center gap-3">
+        <CoverArt
+          coverId={song?.coverArt}
+          alt={song?.title || "Sin reproducción"}
+          size={180}
+          rounded="rounded-lg"
+          onAccent={onAccent}
+          className="h-12 w-12 shrink-0 shadow-md ring-1 ring-white/[0.08]"
+        />
+        <div className="min-w-0 flex-1">
+          {song ? (
+            <>
+              <div className="truncate text-[13px] font-semibold text-white">
+                {song.title}
+              </div>
+              <div className="truncate text-[11.5px] text-white/50">
+                {song.artist}
+              </div>
+            </>
+          ) : (
+            <div className="text-xs text-white/35">Nada reproduciéndose</div>
+          )}
+        </div>
+        {song && (
+          <button
+            onClick={() => onToggleStar(song)}
+            className={`rounded-lg p-1.5 transition ${
+              song.starred
+                ? "text-pink-400"
+                : "text-white/35 hover:text-white"
+            }`}
+            title={song.starred ? "Quitar de favoritos" : "Favorito"}
+          >
+            <Heart className={`h-4 w-4 ${song.starred ? "fill-current" : ""}`} />
+          </button>
+        )}
+      </div>
+
+      {/* Center: Controls & Seek */}
+      <div className="flex max-w-[520px] flex-1 flex-col items-center gap-1.5">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={onToggleShuffle}
+            title="Aleatorio"
+            className={`transition ${
+              playback.shuffle
+                ? "text-white"
+                : "text-white/40 hover:text-white/80"
+            }`}
+            style={
+              playback.shuffle
+                ? { color: "rgb(var(--accent-rgb))" }
+                : undefined
+            }
+          >
+            <Shuffle className="h-[15px] w-[15px]" />
+          </button>
+
+          <button
+            onClick={onPrev}
+            disabled={!song}
+            title="Anterior"
+            className="text-white/75 transition hover:text-white disabled:opacity-30"
+          >
+            <SkipBack className="h-[18px] w-[18px] fill-current" />
+          </button>
+
+          <button
+            onClick={onTogglePause}
+            disabled={!song && playback.queue.length === 0}
+            title={playback.isPlaying ? "Pausar" : "Reproducir"}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#0B0B0F] shadow-lg transition hover:scale-105 active:scale-95 disabled:opacity-40"
+          >
+            {playback.isLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : playback.isPlaying ? (
+              <Pause className="h-4 w-4 fill-current" />
+            ) : (
+              <Play className="h-4 w-4 fill-current ml-0.5" />
+            )}
+          </button>
+
+          <button
+            onClick={onNext}
+            disabled={!song}
+            title="Siguiente"
+            className="text-white/75 transition hover:text-white disabled:opacity-30"
+          >
+            <SkipForward className="h-[18px] w-[18px] fill-current" />
+          </button>
+
+          <button
+            onClick={() => onCycleRepeat(nextRepeat)}
+            title={`Repetir: ${playback.repeat}`}
+            className={`transition ${
+              playback.repeat !== "off"
+                ? "text-white"
+                : "text-white/40 hover:text-white/80"
+            }`}
+            style={
+              playback.repeat !== "off"
+                ? { color: "rgb(var(--accent-rgb))" }
+                : undefined
+            }
+          >
+            {playback.repeat === "one" ? (
+              <Repeat1 className="h-[15px] w-[15px]" />
+            ) : (
+              <Repeat className="h-[15px] w-[15px]" />
+            )}
+          </button>
+        </div>
+
+        <div className="flex w-full items-center gap-2.5">
+          <span className="w-9 text-right text-[10.5px] tabular-nums text-white/45">
+            {formatDuration(displayedPos)}
+          </span>
+          <div className="relative flex flex-1 items-center">
+            <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-white/15">
+              <div
+                className="h-full rounded-full transition-[width] duration-75"
+                style={{
+                  width: `${progressPct}%`,
+                  backgroundColor: song
+                    ? "rgb(var(--accent-rgb))"
+                    : "rgba(255,255,255,0.4)",
+                }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={duration || 1}
+              step={0.5}
+              value={displayedPos}
+              disabled={!song}
+              onMouseDown={() => setSeeking(true)}
+              onTouchStart={() => setSeeking(true)}
+              onChange={(e) => setDraftPos(Number(e.target.value))}
+              onMouseUp={(e) => {
+                setSeeking(false);
+                onSeek(Number((e.target as HTMLInputElement).value));
+              }}
+              onTouchEnd={(e) => {
+                setSeeking(false);
+                onSeek(Number((e.target as HTMLInputElement).value));
+              }}
+              className="pulse-slider relative z-10 w-full opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity"
+            />
+          </div>
+          <span className="w-9 text-[10.5px] tabular-nums text-white/45">
+            {formatDuration(duration)}
+          </span>
+        </div>
+      </div>
+
+      {/* Right: Quality Badge, Lyrics, Queue, Volume */}
+      <div className="flex w-[28%] min-w-[210px] items-center justify-end gap-2.5">
+        {badge && (
+          <div
+            title={`${badge.format} ${badge.detail}`.trim()}
+            className="hidden xl:flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium tracking-wide text-white/70"
+          >
+            <span className="font-semibold text-white">{badge.format}</span>
+            {badge.detail && (
+              <span className="text-white/45 tabular-nums">{badge.detail}</span>
+            )}
+          </div>
+        )}
+
+        <button
+          onClick={onToggleLyrics}
+          title="Letras"
+          className={`rounded-lg p-1.5 transition ${
+            showLyrics
+              ? "bg-white/15 text-white"
+              : "text-white/45 hover:bg-white/[0.07] hover:text-white"
+          }`}
+          style={showLyrics ? { color: "rgb(var(--accent-rgb))" } : undefined}
+        >
+          <Mic2 className="h-4 w-4" />
+        </button>
+
+        <button
+          onClick={onToggleQueue}
+          title="Cola de reproducción"
+          className={`rounded-lg p-1.5 transition ${
+            showQueue
+              ? "bg-white/15 text-white"
+              : "text-white/45 hover:bg-white/[0.07] hover:text-white"
+          }`}
+          style={showQueue ? { color: "rgb(var(--accent-rgb))" } : undefined}
+        >
+          <ListMusic className="h-4 w-4" />
+        </button>
+
+        <div className="flex items-center gap-1.5 pl-1">
+          <button
+            onClick={handleMuteToggle}
+            className="text-white/50 transition hover:text-white"
+            title="Silenciar"
+          >
+            {playback.volume <= 0.001 ? (
+              <VolumeX className="h-4 w-4" />
+            ) : (
+              <Volume2 className="h-4 w-4" />
+            )}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={playback.volume}
+            onChange={(e) => onVolume(Number(e.target.value))}
+            className="pulse-slider w-20"
+            aria-label="Volumen"
+          />
+        </div>
+      </div>
+    </footer>
+  );
+}

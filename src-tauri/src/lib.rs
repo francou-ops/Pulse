@@ -1,0 +1,460 @@
+mod audio;
+mod cache;
+mod config;
+mod media;
+mod models;
+mod subsonic;
+
+use audio::{AudioCommand, AudioEngine};
+use cache::DiskCache;
+use models::{
+    Album, AlbumDetail, AppConfig, Artist, ArtistDetail, CacheStats, ConnectionStatus,
+    CoverArtPayload, HomeData, LyricsPayload, PlaybackState, Playlist, PlaylistDetail,
+    RepeatMode, SearchResults, Song, StarredData, StreamingQuality,
+};
+use std::sync::{Arc, Mutex};
+use subsonic::SubsonicClient;
+use tauri::{Manager, State};
+
+struct AppState {
+    config: Mutex<AppConfig>,
+    client: Mutex<Option<SubsonicClient>>,
+    cache: Arc<DiskCache>,
+    audio: AudioEngine,
+}
+
+fn get_client(state: &AppState) -> Result<SubsonicClient, String> {
+    state
+        .client
+        .lock()
+        .map_err(|_| "Estado interno bloqueado".to_string())?
+        .clone()
+        .ok_or_else(|| "No conectado a Navidrome".to_string())
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, AppState>) -> AppConfig {
+    state.config.lock().map(|c| c.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+
+    let (Some(server_url), Some(username)) = (cfg.server_url.clone(), cfg.username.clone()) else {
+        return Ok(ConnectionStatus {
+            connected: false,
+            server_url: None,
+            username: None,
+            server_version: None,
+            error: None,
+        });
+    };
+
+    let password = match config::load_password(&username, &server_url) {
+        Ok(p) => p,
+        Err(e) => {
+            return Ok(ConnectionStatus {
+                connected: false,
+                server_url: Some(server_url),
+                username: Some(username),
+                server_version: None,
+                error: Some(e),
+            });
+        }
+    };
+
+    let client = SubsonicClient::new(server_url.clone(), username.clone(), password)?;
+    match client.ping().await {
+        Ok(ver) => {
+            state.audio.send(AudioCommand::SetClient(Some(client.clone())));
+            state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality.clone()));
+            state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
+            if let Ok(mut guard) = state.client.lock() {
+                *guard = Some(client);
+            }
+            Ok(ConnectionStatus {
+                connected: true,
+                server_url: Some(server_url),
+                username: Some(username),
+                server_version: Some(ver),
+                error: None,
+            })
+        }
+        Err(e) => Ok(ConnectionStatus {
+            connected: false,
+            server_url: Some(server_url),
+            username: Some(username),
+            server_version: None,
+            error: Some(e),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn connect_server(
+    server_url: String,
+    username: String,
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<ConnectionStatus, String> {
+    let url = config::normalize_server_url(&server_url)?;
+    let user = username.trim().to_string();
+    if user.is_empty() || password.is_empty() {
+        return Err("Usuario y contraseña son obligatorio".to_string());
+    }
+
+    let client = SubsonicClient::new(url.clone(), user.clone(), password.clone())?;
+    let ver = client.ping().await?;
+
+    // Store password strictly in native OS keyring
+    config::store_password(&user, &url, &password)?;
+
+    let mut cfg = state
+        .config
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+    cfg.server_url = Some(url.clone());
+    cfg.username = Some(user.clone());
+    config::save_config(&cfg)?;
+
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = cfg.clone();
+    }
+    if let Ok(mut guard) = state.client.lock() {
+        *guard = Some(client.clone());
+    }
+    state.audio.send(AudioCommand::SetClient(Some(client)));
+    state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality));
+    state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
+
+    Ok(ConnectionStatus {
+        connected: true,
+        server_url: Some(url),
+        username: Some(user),
+        server_version: Some(ver),
+        error: None,
+    })
+}
+
+#[tauri::command]
+fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    if let (Some(url), Some(user)) = (cfg.server_url.as_deref(), cfg.username.as_deref()) {
+        let _ = config::delete_password(user, url);
+    }
+    let next_cfg = AppConfig {
+        server_url: None,
+        username: None,
+        ..cfg
+    };
+    config::save_config(&next_cfg)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = next_cfg;
+    }
+    if let Ok(mut guard) = state.client.lock() {
+        *guard = None;
+    }
+    state.audio.send(AudioCommand::ClearQueue);
+    state.audio.send(AudioCommand::SetClient(None));
+    Ok(())
+}
+
+#[tauri::command]
+fn update_settings(
+    streaming_quality: StreamingQuality,
+    lrclib_enabled: bool,
+    scrobble_enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<AppConfig, String> {
+    let mut cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    cfg.streaming_quality = streaming_quality.clone();
+    cfg.lrclib_enabled = lrclib_enabled;
+    cfg.scrobble_enabled = scrobble_enabled;
+    config::save_config(&cfg)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = cfg.clone();
+    }
+    state.audio.send(AudioCommand::SetQuality(streaming_quality));
+    state.audio.send(AudioCommand::SetScrobbleEnabled(scrobble_enabled));
+    Ok(cfg)
+}
+
+#[tauri::command]
+async fn ping_server(state: State<'_, AppState>) -> Result<String, String> {
+    let client = get_client(&state)?;
+    client.ping().await
+}
+
+#[tauri::command]
+async fn get_home(state: State<'_, AppState>) -> Result<HomeData, String> {
+    get_client(&state)?.get_home().await
+}
+
+#[tauri::command]
+async fn get_albums(
+    list_type: Option<String>,
+    size: Option<u32>,
+    offset: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Album>, String> {
+    let t = list_type.unwrap_or_else(|| "alphabeticalByName".to_string());
+    get_client(&state)?
+        .get_album_list(&t, size.unwrap_or(80), offset.unwrap_or(0))
+        .await
+}
+
+#[tauri::command]
+async fn get_album(id: String, state: State<'_, AppState>) -> Result<AlbumDetail, String> {
+    get_client(&state)?.get_album(&id).await
+}
+
+#[tauri::command]
+async fn get_artists(state: State<'_, AppState>) -> Result<Vec<Artist>, String> {
+    get_client(&state)?.get_artists().await
+}
+
+#[tauri::command]
+async fn get_artist(id: String, state: State<'_, AppState>) -> Result<ArtistDetail, String> {
+    get_client(&state)?.get_artist(&id).await
+}
+
+#[tauri::command]
+async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
+    get_client(&state)?.get_playlists().await
+}
+
+#[tauri::command]
+async fn get_playlist(id: String, state: State<'_, AppState>) -> Result<PlaylistDetail, String> {
+    get_client(&state)?.get_playlist(&id).await
+}
+
+#[tauri::command]
+async fn get_starred(state: State<'_, AppState>) -> Result<StarredData, String> {
+    get_client(&state)?.get_starred().await
+}
+
+#[tauri::command]
+async fn toggle_star(
+    id: String,
+    kind: String,
+    starred: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    get_client(&state)?.set_star(&id, &kind, starred).await?;
+    if kind == "song" {
+        state
+            .audio
+            .send(AudioCommand::UpdateSongStarred { song_id: id, starred });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_library(query: String, state: State<'_, AppState>) -> Result<SearchResults, String> {
+    get_client(&state)?.search(&query).await
+}
+
+#[tauri::command]
+async fn get_cover_art(
+    cover_id: String,
+    size: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<CoverArtPayload, String> {
+    let sz = size.unwrap_or(500);
+    let cache_key = format!("{cover_id}_{sz}");
+    if let Some(hit) = state.cache.get_cover(&cache_key) {
+        return Ok(hit);
+    }
+    let client = get_client(&state)?;
+    let (bytes, mime) = client.fetch_cover_art(&cover_id, sz).await?;
+    Ok(state.cache.put_cover(&cache_key, &bytes, &mime))
+}
+
+#[tauri::command]
+async fn get_lyrics(song: Song, state: State<'_, AppState>) -> Result<LyricsPayload, String> {
+    if let Some(cached) = state.cache.get_lyrics(&song.id) {
+        return Ok(cached);
+    }
+
+    let client = get_client(&state)?;
+    if let Some(nav_lyrics) = client.get_lyrics_by_song_id(&song.id).await? {
+        state.cache.put_lyrics(&song.id, &nav_lyrics);
+        return Ok(nav_lyrics);
+    }
+
+    let lrclib_enabled = state
+        .config
+        .lock()
+        .map(|c| c.lrclib_enabled)
+        .unwrap_or(true);
+    if lrclib_enabled {
+        if let Ok(Some(lrc)) = client
+            .fetch_lrclib_lyrics(&song.artist, &song.title, &song.album, song.duration)
+            .await
+        {
+            state.cache.put_lyrics(&song.id, &lrc);
+            return Ok(lrc);
+        }
+    }
+
+    Ok(LyricsPayload {
+        source: "none".to_string(),
+        synced: false,
+        lines: Vec::new(),
+        plain: None,
+    })
+}
+
+#[tauri::command]
+fn get_cache_stats(state: State<'_, AppState>) -> CacheStats {
+    state.cache.stats()
+}
+
+#[tauri::command]
+fn clear_cache(state: State<'_, AppState>) -> Result<(), String> {
+    state.cache.clear()
+}
+
+#[tauri::command]
+fn get_playback_state(state: State<'_, AppState>) -> PlaybackState {
+    state.audio.snapshot()
+}
+
+#[tauri::command]
+fn play_queue(songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
+    state
+        .audio
+        .send(AudioCommand::PlayQueue { songs, start_index });
+}
+
+#[tauri::command]
+fn play_queue_index(index: usize, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::PlayQueueIndex(index));
+}
+
+#[tauri::command]
+fn enqueue_song(song: Song, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::Enqueue(song));
+}
+
+#[tauri::command]
+fn toggle_pause(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::TogglePause);
+}
+
+#[tauri::command]
+fn next_track(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::Next);
+}
+
+#[tauri::command]
+fn prev_track(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::Prev);
+}
+
+#[tauri::command]
+fn seek_to(seconds: f64, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::Seek(seconds));
+}
+
+#[tauri::command]
+fn set_volume(volume: f32, state: State<'_, AppState>) {
+    let clamped = volume.clamp(0.0, 1.0);
+    state.audio.send(AudioCommand::SetVolume(clamped));
+    if let Ok(mut guard) = state.config.lock() {
+        guard.volume = clamped;
+        let _ = config::save_config(&guard);
+    }
+}
+
+#[tauri::command]
+fn set_shuffle(enabled: bool, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::SetShuffle(enabled));
+}
+
+#[tauri::command]
+fn set_repeat(mode: RepeatMode, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::SetRepeat(mode));
+}
+
+#[tauri::command]
+fn remove_from_queue(index: usize, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::RemoveFromQueue(index));
+}
+
+#[tauri::command]
+fn move_queue_item(from: usize, to: usize, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::MoveQueueItem { from, to });
+}
+
+#[tauri::command]
+fn clear_queue(state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::ClearQueue);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let cfg = config::load_config();
+            let cache = Arc::new(DiskCache::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
+            let audio = AudioEngine::new(
+                app.handle().clone(),
+                cfg.volume,
+                cfg.streaming_quality.clone(),
+            );
+            app.manage(AppState {
+                config: Mutex::new(cfg),
+                client: Mutex::new(None),
+                cache,
+                audio,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            restore_session,
+            connect_server,
+            logout,
+            update_settings,
+            ping_server,
+            get_home,
+            get_albums,
+            get_album,
+            get_artists,
+            get_artist,
+            get_playlists,
+            get_playlist,
+            get_starred,
+            toggle_star,
+            search_library,
+            get_cover_art,
+            get_lyrics,
+            get_cache_stats,
+            clear_cache,
+            get_playback_state,
+            play_queue,
+            play_queue_index,
+            enqueue_song,
+            toggle_pause,
+            next_track,
+            prev_track,
+            seek_to,
+            set_volume,
+            set_shuffle,
+            set_repeat,
+            remove_from_queue,
+            move_queue_item,
+            clear_queue,
+        ])
+        .run(tauri::generate_context!())
+        .unwrap_or_else(|e| {
+            eprintln!("Error ejecutando Pulse: {e}");
+        });
+}
