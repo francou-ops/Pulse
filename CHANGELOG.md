@@ -2,6 +2,16 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.5] - 2026-12-23
+
+### Nuevas funciones
+- **Base de Descargas offline (estilo Symfonium):** nuevo módulo `downloads.rs`, comandos Tauri (`list_downloads`, `download_song`, `delete_download`, `clear_downloads`) y vista `DownloadsView.tsx` con selector de calidad (`Original (FLAC)`, `MP3 320`, `MP3 192`, `MP3 128`).
+- **Ícono oscuro oficial:** `pulse.svg` actualizado al cuadrado negro redondeado con onda blanca nítida.
+
+### Correcciones
+- **Audio `MP3 128` (reemplaza `OGG 160`):** `format=mp3&maxBitRate=128` universal, compatible con cualquier servidor Navidrome y decodificación nativa en macOS, Linux y Android.
+- **Android — fix de cierre al abrir:** `DiskCache` ahora usa `app.path().app_cache_dir()` (con fallback a `temp_dir`) en lugar de `dirs::cache_dir()`, evitando el fallo en `setup()`.
+
 ## [v0.3.4] - 2026-12-23
 
 ### Nuevas funciones
