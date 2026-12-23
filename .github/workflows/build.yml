@@ -8,6 +8,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-macos-arm64:
     runs-on: macos-latest
@@ -100,3 +103,45 @@ jobs:
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos-arm64, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Extract release notes for tag
+        id: notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          python3 - "$TAG" <<'PY' > /tmp/release-notes.md
+          import sys, re
+          tag = sys.argv[1]
+          with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+              text = f.read()
+          pattern = rf"(## \[{re.escape(tag)}\].*?)(?=\n## \[|\Z)"
+          m = re.search(pattern, text, flags=re.S)
+          if m:
+              print(m.group(1).strip())
+          else:
+              print(f"Release {tag} de Pulse.")
+          PY
+          cat /tmp/release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Pulse ${{ github.ref_name }}
+          body_path: /tmp/release-notes.md
+          make_latest: "true"
+          files: |
+            release-artifacts/Pulse-macos-arm64/dmg/*.dmg
+            release-artifacts/Pulse-linux-x64/deb/*.deb
+            release-artifacts/Pulse-linux-x64/appimage/*.AppImage
