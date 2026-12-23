@@ -2,6 +2,13 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.15] - 2026-12-23
+
+### Correcciones
+- **Android — Inicio de sesión funcionando:** `config::set_config_dir(app_data_dir)` corrige el error *"No se pudo determinar el directorio de configuración del sistema"* al conectar con Navidrome en Android.
+- **Onboarding:** mensaje de seguridad actualizado para escritorio (llavero del sistema) y Android (almacenamiento privado).
+- **Android — Crash `SIGSEGV` resuelto (`v0.3.14`):** enlace dinámico de `libc.so` (`.../aarch64-linux-android/24`) + `libc++_shared.so` con `NDK 27.2.12479018`.
+
 ## [v0.3.13] - 2026-12-23
 
 ### Nuevas funciones

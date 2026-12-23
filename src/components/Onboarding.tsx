@@ -160,7 +160,7 @@ export function Onboarding({
 
           <p className="pt-1 text-center text-[11px] leading-relaxed text-white/35">
             Autenticación OpenSubsonic (MD5 + salt). Tu contraseña se guarda
-            exclusivamente en el llavero nativo del sistema operativo.
+            de forma segura en este dispositivo (llavero del sistema en escritorio / almacenamiento privado en Android).
           </p>
         </form>
       </div>

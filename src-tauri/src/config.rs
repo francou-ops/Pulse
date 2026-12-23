@@ -1,15 +1,27 @@
 use crate::models::AppConfig;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const KEYRING_SERVICE: &str = "com.pulse.music";
 
+static CONFIG_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_config_dir(dir: PathBuf) {
+    let _ = CONFIG_DIR_OVERRIDE.set(dir);
+}
+
 pub fn config_dir() -> Result<PathBuf, String> {
-    let base = dirs::config_dir().ok_or_else(|| {
-        "No se pudo determinar el directorio de configuración del sistema".to_string()
-    })?;
-    let dir = base.join("com.pulse.music");
+    let dir = if let Some(override_dir) = CONFIG_DIR_OVERRIDE.get() {
+        override_dir.clone()
+    } else {
+        dirs::config_dir()
+            .ok_or_else(|| {
+                "No se pudo determinar el directorio de configuración del sistema".to_string()
+            })?
+            .join("com.pulse.music")
+    };
     if !dir.exists() {
         fs::create_dir_all(&dir)
             .map_err(|e| format!("No se pudo crear directorio de config: {e}"))?;

@@ -615,16 +615,17 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Pulse"));
+            config::set_config_dir(data_dir.clone());
             let cfg = config::load_config();
             let cache_dir = app
                 .path()
                 .app_cache_dir()
                 .unwrap_or_else(|_| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.pulse.music"));
             let cache = Arc::new(DiskCache::with_base_dir(cache_dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Pulse"));
             let downloads = Arc::new(DownloadStore::new(data_dir));
             let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let audio = AudioEngine::new(
