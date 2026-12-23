@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useState } from "react";
 import { Check, Download, HardDrive, KeyRound, Loader2, LogOut, RefreshCw, Server, Trash2, X } from "lucide-react";
 import type { Update } from "@tauri-apps/plugin-updater";
@@ -42,6 +43,8 @@ export function SettingsModal({
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [version, setVersion] = useState<string>();
+  useEffect(() => { getVersion().then(setVersion).catch(() => {}); }, []);
   const [updateStatus, setUpdateStatus] = useState<
     "idle" | "checking" | "uptodate" | "available" | "installing" | "error"
   >("idle");
@@ -296,7 +299,7 @@ export function SettingsModal({
                   `Nueva versión ${updateObj.version} disponible`}
                 {updateStatus === "installing" && (updateLabel || "Instalando…")}
                 {updateStatus === "error" && (updateLabel || "No se pudo verificar")}
-                {updateStatus === "idle" && "GitHub Releases (Minisign)"}
+                {version && <span className="block">Versión instalada {version}</span>}
               </div>
             </div>
             {updateStatus === "available" && updateObj ? (

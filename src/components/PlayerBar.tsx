@@ -572,7 +572,7 @@ export function PlayerBar({
             onPointerDown={handleSeekPointerDown}
             onPointerMove={handleSeekPointerMove}
             onPointerUp={handleSeekPointerUp}
-            onPointerCancel={handleSeekPointerUp}
+            onPointerCancel={() => setSeeking(false)}
             className={`group relative flex h-4 flex-1 items-center touch-none ${
               song ? "cursor-pointer" : "cursor-default"
             }`}

@@ -54,17 +54,36 @@ export function DownloadsView({
     return () => window.removeEventListener("downloads-changed", refresh);
   }, []);
 
+  const [deleteError, setDeleteError] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const totalBytes = tracks.reduce((acc, t) => acc + t.sizeBytes, 0);
 
   async function handleDelete(songId: string) {
-    await api.deleteDownload(songId);
-    setTracks((prev) => prev.filter((t) => t.song.id !== songId));
+    setDeleteError("");
+    setDeleting(true);
+    try {
+      await api.deleteDownload(songId);
+      window.dispatchEvent(new Event("downloads-changed"));
+    } catch (error) {
+      setDeleteError(String(error));
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function handleClearAll() {
-    if (!tracks.length) return;
-    await api.clearDownloads();
-    setTracks([]);
+    setDeleteError("");
+    setDeleting(true);
+    try {
+      await api.clearDownloads();
+      setConfirmClear(false);
+      window.dispatchEvent(new Event("downloads-changed"));
+    } catch (error) {
+      setDeleteError(String(error));
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -73,15 +92,13 @@ export function DownloadsView({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
             <Download className="h-6 w-6 text-rose-400" />
-            Descargas offline
+            Descargas
           </h1>
-          <p className="mt-1 text-sm text-white/55">
-            {tracks.length} {tracks.length === 1 ? "canción" : "canciones"} · {formatBytes(totalBytes)} guardados en el dispositivo
-          </p>
+
         </div>
         {tracks.length > 0 && (
           <button
-            onClick={handleClearAll}
+            onClick={() => setConfirmClear(true)}
             className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-white/75 transition hover:bg-rose-500/20 hover:text-rose-200"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -89,6 +106,28 @@ export function DownloadsView({
           </button>
         )}
       </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div className="rounded-2xl bg-white/[0.06] p-4">
+          <div className="text-xl font-semibold tabular-nums">{tracks.length}</div>
+          <div className="text-xs text-white/55">Canciones descargadas</div>
+        </div>
+        <div className="rounded-2xl bg-white/[0.06] p-4">
+          <div className="text-xl font-semibold tabular-nums">{formatBytes(totalBytes)}</div>
+          <div className="text-xs text-white/55">Espacio utilizado</div>
+        </div>
+      </div>
+      {confirmClear && (
+        <div className="rounded-2xl bg-white/[0.06] p-4">
+          <p className="text-sm">¿Quitar las {tracks.length} copias de este dispositivo?</p>
+          <div className="mt-3 flex justify-end gap-3 text-sm">
+            <button type="button" disabled={deleting} onClick={() => setConfirmClear(false)}>Cancelar</button>
+            <button type="button" disabled={deleting} onClick={handleClearAll}
+              className="rounded-full bg-rose-500/20 px-4 py-2 text-rose-200">Vaciar</button>
+          </div>
+        </div>
+      )}
+      {deleteError && <p role="alert" className="text-sm text-rose-300">{deleteError}</p>}
 
       {/* Symfonium-style quality & offline preference panel */}
       <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 space-y-4">
@@ -193,6 +232,7 @@ export function DownloadsView({
 
               <button
                 title="Borrar descarga offline"
+                disabled={deleting}
                 onClick={() => handleDelete(item.song.id)}
                 className="rounded-lg p-1.5 text-white/45 transition hover:bg-rose-500/20 hover:text-rose-300"
               >

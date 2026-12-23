@@ -2,6 +2,13 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.24]
+
+- El reproductor móvil se abre y se cierra con animación. El indicador de posición sigue el dedo y envía un solo salto al soltar.
+- La búsqueda combina la biblioteca con solicitudes directas al catálogo y evita abrir el teclado automáticamente en Android.
+- Descargas muestra el número de canciones y el espacio ocupado. Pulse pide confirmación antes de vaciar la lista.
+- Ajustes muestra la versión instalada junto a las actualizaciones.
+
 ## [v0.3.23]
 
 - Pulse recupera la canción, la cola y la posición en pausa al volver a abrirlo.
