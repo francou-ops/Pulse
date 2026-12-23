@@ -1027,6 +1027,27 @@ export function App() {
                             Aleatorio
                           </button>
                           <button
+                            onClick={async () => {
+                              if (albumDetail.songs.length === 0) return;
+                              const q = config?.downloadQuality || "mp3_320";
+                              showToast(`Descargando ${albumDetail.songs.length} canciones (${q})…`);
+                              let ok = 0;
+                              for (const s of albumDetail.songs) {
+                                try {
+                                  await api.downloadSong(s, q);
+                                  ok += 1;
+                                } catch {
+                                  // continue remaining tracks
+                                }
+                              }
+                              showToast(`Descargadas ${ok}/${albumDetail.songs.length} canciones offline`);
+                            }}
+                            title="Descargar álbum offline"
+                            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
+                          >
+                            <Download className="h-4 w-4" />
+                          </button>
+                          <button
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
                               openAlbumMenu(albumDetail.album, rect.left, rect.bottom + 6);

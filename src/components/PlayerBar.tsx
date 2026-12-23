@@ -208,7 +208,22 @@ export function PlayerBar({
       )}
 
       {/* Mobile Mini-Player (< 768px) */}
-      <div className="flex md:hidden w-full items-center gap-2.5">
+      <div
+        className="flex md:hidden w-full items-center gap-2.5"
+        onTouchStart={(e) => {
+          const x = e.touches[0]?.clientX ?? 0;
+          e.currentTarget.dataset.swipeX = String(x);
+        }}
+        onTouchEnd={(e) => {
+          const startX = Number(e.currentTarget.dataset.swipeX ?? "0");
+          const endX = e.changedTouches[0]?.clientX ?? startX;
+          const dx = endX - startX;
+          if (Math.abs(dx) > 55) {
+            if (dx < 0) onNext();
+            else onPrev();
+          }
+        }}
+      >
         <button
           type="button"
           onClick={() => song && onToggleLyrics()}
