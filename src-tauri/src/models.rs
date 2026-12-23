@@ -117,6 +117,8 @@ pub struct Song {
     pub bit_rate: Option<u32>,
     pub sampling_rate: Option<u32>,
     pub bit_depth: Option<u32>,
+    #[serde(default)]
+    pub genre: Option<String>,
     pub starred: bool,
 }
 

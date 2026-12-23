@@ -131,6 +131,18 @@ export function App() {
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [showMobileNowPlaying, setShowMobileNowPlaying] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [favoriteGenre, setFavoriteGenre] = useState<string>("Todos");
+  const [connectDeviceId] = useState<string>(() => {
+    try {
+      const existing = localStorage.getItem("pulse_connect_device_id");
+      if (existing) return existing;
+      const generated = `pulse-${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem("pulse_connect_device_id", generated);
+      return generated;
+    } catch {
+      return "pulse-device";
+    }
+  });
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -206,6 +218,74 @@ export function App() {
     }, 5000);
     return () => clearTimeout(timer);
   }, []);
+
+  // Pulse Connect: 5s heartbeat + 2s remote command polling
+  useEffect(() => {
+    const musicReqUrl = config?.musicReqUrl?.trim();
+    if (!musicReqUrl) return;
+    const isAndroid = /android/i.test(navigator.userAgent);
+    const platform = isAndroid ? "android" : "desktop";
+    const deviceName = isAndroid ? "Android" : "Pulse Desktop";
+
+    const pushState = () => {
+      const s = playback.currentSong;
+      api
+        .connectPostState({
+          deviceId: connectDeviceId,
+          deviceName,
+          platform,
+          songId: s?.id || null,
+          title: s?.title || null,
+          artist: s?.artist || null,
+          album: s?.album || null,
+          coverArt: s?.coverArt || null,
+          isPlaying: playback.isPlaying,
+          positionSec: playback.positionSecs,
+          durationSec: playback.durationSecs || s?.duration || 0,
+          volume: playback.volume,
+          updatedAt: Date.now(),
+        })
+        .catch(() => {});
+    };
+
+    pushState();
+    const hb = window.setInterval(pushState, 5000);
+    const poll = window.setInterval(async () => {
+      try {
+        const cmds = await api.connectPollCommands(connectDeviceId);
+        for (const cmd of cmds) {
+          const action = String(cmd.action || "");
+          const value = typeof cmd.value === "number" ? cmd.value : undefined;
+          if (action === "play" || action === "pause" || action === "toggle") {
+            api.togglePause();
+          } else if (action === "next") {
+            api.nextTrack();
+          } else if (action === "prev") {
+            api.prevTrack();
+          } else if (action === "seek" && value !== undefined) {
+            api.seekTo(value);
+          } else if (action === "volume" && value !== undefined) {
+            api.setVolume(value);
+          }
+        }
+      } catch {
+        // ignore transient errors
+      }
+    }, 2000);
+
+    return () => {
+      window.clearInterval(hb);
+      window.clearInterval(poll);
+    };
+  }, [
+    config?.musicReqUrl,
+    connectDeviceId,
+    playback.currentSong,
+    playback.isPlaying,
+    playback.positionSecs,
+    playback.durationSecs,
+    playback.volume,
+  ]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Space play/pause)
   useEffect(() => {
@@ -1179,25 +1259,61 @@ export function App() {
                       <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-12 text-center text-sm text-white/40">
                         Aún no tienes canciones favoritas.
                       </div>
-                    ) : (
-                      <div className="space-y-0.5">
-                        {starred.songs.map((song, idx) => (
-                          <SongRow
-                            key={song.id}
-                            song={song}
-                            index={idx}
-                            showArtist
-                            showCover
-                            isCurrent={playback.currentSong?.id === song.id}
-                            isPlaying={playback.isPlaying}
-                            onPlay={() => api.playQueue(starred.songs, idx)}
-                            onToggleStar={handleToggleStarSong}
-                            onEnqueue={(s) => api.enqueueSong(s)}
-                            onOpenMenu={openSongMenu}
-                          />
-                        ))}
-                      </div>
-                    )}
+                    ) : (() => {
+                      const genres = Array.from(
+                        new Set(
+                          starred.songs
+                            .map((s) => s.genre?.trim())
+                            .filter((g): g is string => Boolean(g))
+                        )
+                      ).sort();
+                      const filtered =
+                        favoriteGenre === "Todos"
+                          ? starred.songs
+                          : starred.songs.filter((s) => s.genre?.trim() === favoriteGenre);
+                      return (
+                        <div className="space-y-4">
+                          {genres.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {["Todos", ...genres].map((g) => {
+                                const active = favoriteGenre === g;
+                                return (
+                                  <button
+                                    key={g}
+                                    type="button"
+                                    onClick={() => setFavoriteGenre(g)}
+                                    className={`rounded-full px-3.5 py-1 text-xs font-medium transition ${
+                                      active
+                                        ? "bg-white text-[#0B0B0F]"
+                                        : "border border-white/10 bg-white/[0.05] text-white/70 hover:bg-white/[0.12] hover:text-white"
+                                    }`}
+                                  >
+                                    {g}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div className="space-y-0.5">
+                            {filtered.map((song, idx) => (
+                              <SongRow
+                                key={song.id}
+                                song={song}
+                                index={idx}
+                                showArtist
+                                showCover
+                                isCurrent={playback.currentSong?.id === song.id}
+                                isPlaying={playback.isPlaying}
+                                onPlay={() => api.playQueue(filtered, idx)}
+                                onToggleStar={handleToggleStarSong}
+                                onEnqueue={(s) => api.enqueueSong(s)}
+                                onOpenMenu={openSongMenu}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -1436,12 +1552,13 @@ export function App() {
             }
           }}
           onAccent={applyAccent}
+          onOpenConnect={() => setShowConnect(true)}
         />
       )}
 
       {showConnect && (
         <ConnectModal
-          currentDeviceId="pulse-local"
+          currentDeviceId={connectDeviceId}
           onClose={() => setShowConnect(false)}
           onToast={showToast}
         />

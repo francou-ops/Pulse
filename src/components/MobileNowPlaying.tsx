@@ -5,6 +5,7 @@ import {
   Heart,
   Loader2,
   Mic2,
+  MonitorSpeaker,
   Pause,
   Play,
   Repeat,
@@ -40,6 +41,7 @@ interface MobileNowPlayingProps {
   onDownloadSong: (song: Song) => void;
   onSelectQuality: (quality: StreamingQuality, applyNow: boolean) => void;
   onAccent: (rgb: string) => void;
+  onOpenConnect?: () => void;
 }
 
 export function MobileNowPlaying({
@@ -57,6 +59,7 @@ export function MobileNowPlaying({
   onDownloadSong,
   onSelectQuality,
   onAccent,
+  onOpenConnect,
 }: MobileNowPlayingProps) {
   const [showQuality, setShowQuality] = useState(false);
   const song = playback.currentSong;
@@ -73,7 +76,19 @@ export function MobileNowPlaying({
       : "off";
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overflow-x-hidden"
+      onTouchStart={(e) => {
+        e.currentTarget.dataset.swipeY = String(e.touches[0]?.clientY ?? 0);
+      }}
+      onTouchEnd={(e) => {
+        const startY = Number(e.currentTarget.dataset.swipeY ?? "0");
+        const endY = e.changedTouches[0]?.clientY ?? startY;
+        if (endY - startY > 90 && e.currentTarget.scrollTop <= 0) {
+          onClose();
+        }
+      }}
+    >
       <div
         className="pointer-events-none fixed inset-0 opacity-30"
         style={{
@@ -261,6 +276,16 @@ export function MobileNowPlaying({
           <Download className="h-4 w-4" />
           Descargar
         </button>
+        {onOpenConnect && (
+          <button
+            type="button"
+            onClick={onOpenConnect}
+            className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
+          >
+            <MonitorSpeaker className="h-4 w-4" />
+            Dispositivos
+          </button>
+        )}
       </div>
     </div>
   );

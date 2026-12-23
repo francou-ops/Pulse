@@ -667,6 +667,7 @@ fn parse_song(v: &Value) -> Option<Song> {
             .and_then(|n| n.as_u64())
             .map(|n| n as u32),
         bit_depth: v.get("bitDepth").and_then(|n| n.as_u64()).map(|n| n as u32),
+        genre: v.get("genre").and_then(|s| s.as_str()).map(String::from),
         starred: v.get("starred").is_some(),
     })
 }

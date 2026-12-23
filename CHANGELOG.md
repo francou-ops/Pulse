@@ -2,6 +2,16 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.22] - 2026-12-23
+
+### Nuevas funciones
+- **Pulse Connect completo:** botón visible de dispositivos (`MonitorSpeaker`) en `PlayerBar` y `MobileNowPlaying`, `deviceId` persistente en `localStorage`, heartbeat cada 5s, polling de comandos cada 2s (`play`/`pause`/`toggle`/`next`/`prev`/`seek`/`volume`), barra de seek, volumen y botón **Traer aquí** en `ConnectModal`.
+- **Filtro por género:** agregado campo `genre` a `Song` (Rust + TypeScript) y chips dinámicos por género en **Favoritos**.
+- **Pulido móvil:** animación real de swipe (`translate3d` + opacidad) en el mini-player, gesto **deslizar hacia arriba** para abrir `MobileNowPlaying` y **deslizar hacia abajo** para cerrarlo.
+
+### Correcciones
+- **TypeScript:** corregidos `playback.repeat` en `MobileNowPlaying.tsx` y `onOpenConnect` en `PlayerBar.tsx`.
+
 ## [v0.3.21] - 2026-12-23
 
 ### Nuevas funciones

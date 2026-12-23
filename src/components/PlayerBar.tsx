@@ -5,6 +5,7 @@ import {
   ListMusic,
   Loader2,
   Mic2,
+  MonitorSpeaker,
   Pause,
   Play,
   Repeat,
@@ -73,10 +74,13 @@ export function PlayerBar({
   onOpenAlbum,
   onOpenArtist,
   onOpenMobileNowPlaying,
-  onOpenConnect: _onOpenConnect,
+  onOpenConnect,
 }: PlayerBarProps) {
   const song = playback.currentSong;
   const barRef = useRef<HTMLDivElement | null>(null);
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+  const [swipeAnimating, setSwipeAnimating] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const qualityMenuRef = useRef<HTMLDivElement | null>(null);
   const pendingSeekRef = useRef<{ target: number; until: number } | null>(null);
   const [seeking, setSeeking] = useState(false);
@@ -213,18 +217,48 @@ export function PlayerBar({
 
       {/* Mobile Mini-Player (< 768px) */}
       <div
-        className="flex md:hidden w-full items-center gap-2.5"
+        className="flex md:hidden w-full items-center gap-2.5 overflow-hidden"
         onTouchStart={(e) => {
-          const x = e.touches[0]?.clientX ?? 0;
-          e.currentTarget.dataset.swipeX = String(x);
+          const t = e.touches[0];
+          if (!t) return;
+          setSwipeAnimating(false);
+          touchStartRef.current = { x: t.clientX, y: t.clientY };
+        }}
+        onTouchMove={(e) => {
+          const start = touchStartRef.current;
+          const t = e.touches[0];
+          if (!start || !t) return;
+          const dx = t.clientX - start.x;
+          const dy = t.clientY - start.y;
+          if (Math.abs(dx) > Math.abs(dy)) {
+            setSwipeOffsetX(Math.max(-90, Math.min(90, dx)));
+          }
         }}
         onTouchEnd={(e) => {
-          const startX = Number(e.currentTarget.dataset.swipeX ?? "0");
-          const endX = e.changedTouches[0]?.clientX ?? startX;
-          const dx = endX - startX;
-          if (Math.abs(dx) > 55) {
-            if (dx < 0) onNext();
-            else onPrev();
+          const start = touchStartRef.current;
+          touchStartRef.current = null;
+          const t = e.changedTouches[0];
+          if (!start || !t) {
+            setSwipeAnimating(true);
+            setSwipeOffsetX(0);
+            return;
+          }
+          const dx = t.clientX - start.x;
+          const dy = t.clientY - start.y;
+          setSwipeAnimating(true);
+          if (dy < -45 && Math.abs(dy) > Math.abs(dx) && song && onOpenMobileNowPlaying) {
+            setSwipeOffsetX(0);
+            onOpenMobileNowPlaying();
+          } else if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy)) {
+            setSwipeOffsetX(dx < 0 ? -110 : 110);
+            window.setTimeout(() => {
+              if (dx < 0) onNext();
+              else onPrev();
+              setSwipeAnimating(false);
+              setSwipeOffsetX(0);
+            }, 140);
+          } else {
+            setSwipeOffsetX(0);
           }
         }}
       >
@@ -234,6 +268,11 @@ export function PlayerBar({
             song && (onOpenMobileNowPlaying ? onOpenMobileNowPlaying() : onToggleLyrics())
           }
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          style={{
+            transform: `translate3d(${swipeOffsetX}px, 0, 0)`,
+            opacity: Math.max(0.35, 1 - Math.abs(swipeOffsetX) / 140),
+            transition: swipeAnimating ? "transform 160ms ease-out, opacity 160ms ease-out" : "none",
+          }}
         >
           <CoverArt
             coverId={song?.coverArt}
@@ -600,6 +639,16 @@ export function PlayerBar({
         >
           <ListMusic className="h-4 w-4" />
         </button>
+
+        {onOpenConnect && (
+          <button
+            onClick={onOpenConnect}
+            title="Pulse Connect (dispositivos)"
+            className="rounded-lg p-1.5 text-white/45 transition hover:bg-white/[0.07] hover:text-white"
+          >
+            <MonitorSpeaker className="h-4 w-4" />
+          </button>
+        )}
 
         <div
           onWheel={handleVolumeWheel}

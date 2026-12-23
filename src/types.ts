@@ -50,6 +50,7 @@ export interface Song {
   bitRate: number | null;
   samplingRate: number | null;
   bitDepth: number | null;
+  genre?: string | null;
   starred: boolean;
 }
 
