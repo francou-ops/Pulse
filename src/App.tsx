@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronLeft,
+  ChevronRight,
   Copy,
   Disc3,
   Download,
@@ -88,6 +89,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [view, setView] = useState<ViewState>({ type: "home" });
   const [history, setHistory] = useState<ViewState[]>([]);
+  const [forwardHistory, setForwardHistory] = useState<ViewState[]>([]);
 
   const [playback, setPlayback] = useState<PlaybackState>(INITIAL_PLAYBACK);
   const [showLyrics, setShowLyrics] = useState(false);
@@ -212,7 +214,8 @@ export function App() {
 
   const navigate = useCallback(
     (next: ViewState) => {
-      setHistory((prev) => [...prev.slice(-15), view]);
+      setHistory((prev) => [...prev.slice(-24), view]);
+      setForwardHistory([]);
       setView(next);
       setShowLyrics(false);
     },
@@ -223,10 +226,65 @@ export function App() {
     setHistory((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
+      setForwardHistory((f) => [view, ...f.slice(0, 24)]);
       setView(last);
+      setShowLyrics(false);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [view]);
+
+  const goForward = useCallback(() => {
+    setForwardHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[0];
+      setHistory((h) => [...h.slice(-24), view]);
+      setView(next);
+      setShowLyrics(false);
+      return prev.slice(1);
+    });
+  }, [view]);
+
+  // Mouse side buttons (Back = button 3, Forward = button 4) & Cmd+[/] / Alt+Arrows
+  useEffect(() => {
+    if (!connection?.connected) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        goBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        goForward();
+      }
+    };
+    const onNavKey = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey && e.key === "[") ||
+        (e.altKey && e.key === "ArrowLeft")
+      ) {
+        e.preventDefault();
+        goBack();
+      } else if (
+        (e.metaKey && e.key === "]") ||
+        (e.altKey && e.key === "ArrowRight")
+      ) {
+        e.preventDefault();
+        goForward();
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("keydown", onNavKey);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("keydown", onNavKey);
+    };
+  }, [connection?.connected, goBack, goForward]);
 
   const loadViewData = useCallback(async (target: ViewState) => {
     setViewLoading(true);
@@ -761,15 +819,26 @@ export function App() {
             data-tauri-drag-region
             className="relative z-10 flex h-12 shrink-0 items-center justify-between px-6"
           >
-            <div className="flex items-center gap-2">
-              {history.length > 0 && (
-                <button
-                  onClick={goBack}
-                  className="rounded-full bg-white/[0.07] p-1.5 text-white/70 transition hover:bg-white/[0.14] hover:text-white"
-                  title="Atrás"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
+            <div className="flex items-center gap-1.5">
+              {(history.length > 0 || forwardHistory.length > 0) && (
+                <>
+                  <button
+                    onClick={goBack}
+                    disabled={history.length === 0}
+                    className="rounded-full bg-white/[0.07] p-1.5 text-white/70 transition hover:bg-white/[0.14] hover:text-white disabled:opacity-30 disabled:pointer-events-none"
+                    title="Atrás (botón lateral del mouse / ⌘[)"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={goForward}
+                    disabled={forwardHistory.length === 0}
+                    className="rounded-full bg-white/[0.07] p-1.5 text-white/70 transition hover:bg-white/[0.14] hover:text-white disabled:opacity-30 disabled:pointer-events-none"
+                    title="Adelante (botón lateral del mouse / ⌘])"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </>
               )}
             </div>
             {playback.error && (
