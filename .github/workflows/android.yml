@@ -110,6 +110,8 @@ jobs:
           fi
 
       - name: Build Android AAB & APK (aarch64)
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-lc++_static"
         run: |
           npx tauri android build --target aarch64 --apk --aab
 
