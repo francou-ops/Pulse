@@ -1,7 +1,8 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        // oboe/cpal pull in C++ code referencing __cxa_pure_virtual from libc++abi.
-        // Point rustc directly at the Android NDK sysroot library directory.
+        // oboe/cpal require the Android NDK C++ runtime.
+        // Use c++_shared (official NDK recommendation) instead of static linking
+        // to avoid dlopen .init_array SIGSEGV crashes.
         if let Ok(ndk_home) = std::env::var("NDK_HOME") {
             let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
             let triple_dir = match arch.as_str() {
@@ -20,8 +21,7 @@ fn main() {
                 "cargo:rustc-link-search=native={ndk_home}/toolchains/llvm/prebuilt/{host_tag}/sysroot/usr/lib/{triple_dir}"
             );
         }
-        println!("cargo:rustc-link-lib=static=c++_static");
-        println!("cargo:rustc-link-lib=static=c++abi");
+        println!("cargo:rustc-link-lib=dylib=c++_shared");
     }
     tauri_build::build()
 }

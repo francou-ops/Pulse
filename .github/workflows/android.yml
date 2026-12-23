@@ -109,22 +109,24 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Bundle libc++_shared.so for Android audio (oboe/cpal)
+        run: |
+          mkdir -p src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
+            src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          ls -lh src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+
       - name: Build Android AAB & APK (aarch64)
-        env:
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-lc++_static -C link-arg=-lc++abi"
         run: |
           npx tauri android build --target aarch64 --apk --aab
 
-      - name: Verify C++ runtime symbols in libpulse_lib.so
+      - name: Verify C++ runtime dependency in libpulse_lib.so
         run: |
           SO="src-tauri/target/aarch64-linux-android/release/libpulse_lib.so"
-          NM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-          if "$NM" -D --undefined-only "$SO" | grep -q "__cxa_pure_virtual"; then
-            echo "ERROR: __cxa_pure_virtual is STILL undefined in $SO"
-            "$NM" -D --undefined-only "$SO" | grep "__cxa_" || true
-            exit 1
-          fi
-          echo "OK: __cxa_pure_virtual is resolved in $SO"
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -d "$SO" | grep -E "NEEDED" || true
+          test -f src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          echo "OK: libc++_shared.so bundled for arm64-v8a"
 
       - name: Sign APK and AAB with upload keystore
         if: steps.keystore.outputs.signed == 'true'
