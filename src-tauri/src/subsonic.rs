@@ -70,6 +70,11 @@ impl SubsonicClient {
     }
 
     async fn get_json(&self, endpoint: &str, extra: &[(&str, &str)]) -> Result<Value, String> {
+        self.request_json(endpoint, extra).await.map_err(|(_,message)| message)
+    }
+
+    // Only network failures may open an existing offline session.
+    async fn request_json(&self, endpoint: &str, extra: &[(&str, &str)]) -> Result<Value, (bool, String)> {
         let url = format!("{}/rest/{}", self.auth.server_url, endpoint);
         let mut params = self.auth_params();
         for (k, v) in extra {
@@ -82,21 +87,21 @@ impl SubsonicClient {
             .query(&params)
             .send()
             .await
-            .map_err(|e| friendly_network_error(&e, &self.auth.server_url))?;
+            .map_err(|e| (e.is_connect() || e.is_timeout(), friendly_network_error(&e, &self.auth.server_url)))?;
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("El servidor respondió HTTP {status}"));
+            return Err((false,format!("El servidor respondió HTTP {status}")));
         }
 
         let body: Value = resp
             .json()
             .await
-            .map_err(|e| format!("Respuesta inválida del servidor: {e}"))?;
+            .map_err(|_| (false, "Respuesta inválida del servidor".to_owned()))?;
 
         let root = body
             .get("subsonic-response")
-            .ok_or_else(|| "Respuesta sin campo subsonic-response".to_string())?;
+            .ok_or_else(|| (false,"Respuesta sin campo subsonic-response".to_string()))?;
 
         if root.get("status").and_then(|s| s.as_str()) != Some("ok") {
             let msg = root
@@ -104,14 +109,18 @@ impl SubsonicClient {
                 .and_then(|e| e.get("message"))
                 .and_then(|m| m.as_str())
                 .unwrap_or("Error de autenticación o API en Navidrome");
-            return Err(msg.to_string());
+            return Err((false,msg.to_string()));
         }
 
         Ok(root.clone())
     }
 
     pub async fn ping(&self) -> Result<String, String> {
-        let root = self.get_json("ping.view", &[]).await?;
+        self.session_ping().await.map_err(|(_,msg)|msg)
+    }
+
+    pub async fn session_ping(&self) -> Result<String, (bool,String)> {
+        let root = self.request_json("ping.view", &[]).await?;
         let ver = root
             .get("serverVersion")
             .or_else(|| root.get("version"))
@@ -645,7 +654,7 @@ fn friendly_network_error(err: &reqwest::Error, server_url: &str) -> String {
     } else if err.is_connect() {
         format!("No se pudo conectar a {server_url}. Verifica que Navidrome esté encendido y accesible.")
     } else {
-        format!("Error de red: {err}")
+        "Error de red al contactar con el servidor".into()
     }
 }
 

@@ -26,7 +26,7 @@ import {
   Shuffle,
   Trash2,
 } from "lucide-react";
-import { api } from "./api";
+import { api, clearMemoryCoverCache } from "./api";
 import { CommandSearch } from "./components/CommandSearch";
 import { ConnectModal } from "./components/ConnectModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
@@ -70,7 +70,7 @@ type ViewState =
   | { type: "favorites" }
   | { type: "playlists" }
   | { type: "playlist"; id: string }
-  | { type: "request" }
+  | { type: "request"; query?: string }
   | { type: "downloads" };
 
 const INITIAL_PLAYBACK: PlaybackState = {
@@ -228,6 +228,7 @@ export function App() {
   const albumCounts = new Map<string,number>();
   for (const id of saved.values()) if (id) albumCounts.set(id,(albumCounts.get(id) || 0)+1);
   const [progress, setProgress] = useState("");
+  const sessionId = useRef(0);
   const tail = useRef(Promise.resolve());
   const count = useRef(0);
   const started = useRef(0);
@@ -243,11 +244,14 @@ export function App() {
     return () => { void stop.then(f => f()); };
   }, [connection?.connected, view.type]);
   function download(song: Song, quality: Parameters<typeof api.downloadSong>[1]) {
+    const session = sessionId.current;
     count.current++;
     const job = tail.current.then(async () => {
+      if (session !== sessionId.current) throw Error("Sesión finalizada");
       started.current = Date.now();
       setProgress(count.current+" en cola · "+song.title);
       await api.downloadSong(song,quality);
+      if (session !== sessionId.current) return;
       setSaved(old => new Map(old).set(song.id,song.albumId));
       window.dispatchEvent(new Event("downloads-changed"));
     }).finally(() => { if (--count.current === 0) setProgress(""); });
@@ -264,7 +268,7 @@ export function App() {
   // Pulse Connect: 5s heartbeat + 2s remote command polling
   useEffect(() => {
     const musicReqUrl = config?.musicReqUrl?.trim();
-    if (!musicReqUrl) return;
+    if (!musicReqUrl || !connection?.connected) return;
     const isAndroid = /android/i.test(navigator.userAgent);
     const platform = isAndroid ? "android" : "desktop";
     const deviceName = isAndroid ? "Android" : "Pulse Desktop";
@@ -310,18 +314,19 @@ export function App() {
             if (action === "toggle") await api.togglePause();
             else await api.setPlaying(action === "play");
           } else if (action === "next") {
-            api.nextTrack();
+            await api.nextTrack();
           } else if (action === "prev") {
-            api.prevTrack();
+            await api.prevTrack();
           } else if (action === "seek" && value !== undefined) {
-            api.seekTo(value);
+            await api.seekTo(value);
           } else if (action === "volume" && value !== undefined) {
-            api.setVolume(value);
+            await api.setVolume(value);
           }
         }
       } catch {
         // ignore transient errors
-      } finally { polling = false;
+      } finally {
+        polling = false;
       }
     }, 2000);
 
@@ -332,6 +337,7 @@ export function App() {
     };
   }, [
     config?.musicReqUrl,
+    connection?.connected,
     connectDeviceId,
   ]);
 
@@ -812,7 +818,14 @@ export function App() {
   }
 
   async function handleLogout() {
+    sessionId.current++;
     await api.logout();
+    clearMemoryCoverCache();
+    setProgress("");
+    setSaved(new Map());
+    setShowConnect(false);
+    setShowSearch(false);
+    setView({type:"home"});
     setShowSettings(false);
     setShowLyrics(false);
     setShowQueue(false);
@@ -1510,6 +1523,7 @@ export function App() {
                 )}
                 {view.type === "request" && (
                   <RequestView
+                    initialQuery={view.query}
                     musicReqUrl={config?.musicReqUrl || ""}
                     onJobCompleted={refreshLibraryAfterDownload}
                   />
@@ -1692,7 +1706,7 @@ export function App() {
       {/* Cmd+K Search Modal */}
       {showSearch && (
         <CommandSearch
-          browse={type => { setShowSearch(false); navigate({type}); }}
+          browse={(type,query) => { setShowSearch(false); navigate(type === "request" ? {type,query} : {type}); }}
           onClose={() => setShowSearch(false)}
           onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}

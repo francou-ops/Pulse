@@ -30,7 +30,10 @@ const MEMORY_COVER_LIMIT = 24;
 const memoryCoverCache = new Map<string, CoverArtPayload>();
 const pendingCovers = new Map<string, Promise<CoverArtPayload>>();
 
+let generation = 0;
 export function clearMemoryCoverCache() {
+  generation++;
+  pendingCovers.clear();
   memoryCoverCache.clear();
 }
 
@@ -38,7 +41,7 @@ export async function fetchCoverArt(
   coverId: string,
   size = 480
 ): Promise<CoverArtPayload> {
-  const key = `${coverId}_${size}`;
+  const key = `${generation}_${coverId}_${size}`;
   const hit = memoryCoverCache.get(key);
   if (hit) {
     // Refresh LRU order

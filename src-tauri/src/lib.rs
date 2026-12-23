@@ -78,7 +78,7 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
     };
 
     let client = SubsonicClient::new(server_url.clone(), username.clone(), password)?;
-    match client.ping().await {
+    match client.session_ping().await {
         Ok(ver) => {
             state.audio.send(AudioCommand::SetClient(Some(client.clone())));
             state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality.clone()));
@@ -94,13 +94,15 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
                 error: None,
             })
         }
-        Err(_) if !client.downloads.list().is_empty() => {
+        Err((true,_)) if !client.downloads.list().is_empty() => {
+            state.audio.send(AudioCommand::PreferOffline(true));
+            state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
             state.audio.send(AudioCommand::SetClient(Some(client.clone())));
             *state.client.lock().map_err(|_| "Sesión bloqueada")? = Some(client);
             Ok(ConnectionStatus { connected: true, server_url: Some(server_url), username: Some(username),
                 server_version: None, error: Some("Modo sin conexión".into()) })
         }
-        Err(e) => Ok(ConnectionStatus {
+        Err((_,e)) => Ok(ConnectionStatus {
             connected: false,
             server_url: Some(server_url),
             username: Some(username),
@@ -144,6 +146,7 @@ async fn connect_server(
     if let Ok(mut guard) = state.client.lock() {
         *guard = Some(client.clone());
     }
+    state.audio.send(AudioCommand::PreferOffline(cfg.prefer_offline));
     state.audio.send(AudioCommand::SetClient(Some(client)));
     state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality));
     state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
@@ -175,6 +178,7 @@ fn logout(state: State<'_, AppState>) -> Result<(), String> {
     if let Ok(mut guard) = state.client.lock() {
         *guard = None;
     }
+    lan::revoke_stream();
     state.audio.send(AudioCommand::ClearQueue);
     state.audio.send(AudioCommand::SetClient(None));
     Ok(())
@@ -329,13 +333,14 @@ async fn get_cover_art(
 
 #[tauri::command]
 async fn get_lyrics(song: Song, state: State<'_, AppState>) -> Result<LyricsPayload, String> {
-    if let Some(cached) = state.cache.get_lyrics(&song.id) {
+    let client = get_client(&state)?;
+    let key = format!("{}_{}",client.account,song.id);
+    if let Some(cached) = state.cache.get_lyrics(&key) {
         return Ok(cached);
     }
 
-    let client = get_client(&state)?;
     if let Some(nav_lyrics) = client.get_lyrics_by_song_id(&song.id).await? {
-        state.cache.put_lyrics(&song.id, &nav_lyrics);
+        state.cache.put_lyrics(&key, &nav_lyrics);
         return Ok(nav_lyrics);
     }
 
@@ -349,7 +354,7 @@ async fn get_lyrics(song: Song, state: State<'_, AppState>) -> Result<LyricsPayl
             .fetch_lrclib_lyrics(&song.artist, &song.title, &song.album, song.duration)
             .await
         {
-            state.cache.put_lyrics(&song.id, &lrc);
+            state.cache.put_lyrics(&key, &lrc);
             return Ok(lrc);
         }
     }

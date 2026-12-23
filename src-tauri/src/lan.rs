@@ -31,6 +31,10 @@ struct Device {
 pub struct Devices(Mutex<HashMap<String, Device>>);
 static STREAM: AtomicU64 = AtomicU64::new(0);
 
+pub fn revoke_stream() {
+    STREAM.fetch_add(1, Ordering::SeqCst);
+}
+
 fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -389,7 +393,7 @@ pub async fn control_lan(
         state.audio.send(AudioCommand::Pause);
     }
     if stop {
-        STREAM.fetch_add(1, Ordering::SeqCst);
+        revoke_stream();
     }
     Ok(())
 }

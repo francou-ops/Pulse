@@ -18,6 +18,7 @@ import type { MusicReqJob, MusicReqSearchItem } from "../types";
 import { formatBytes, formatDuration, formatEta } from "../utils";
 
 interface RequestViewProps {
+  initialQuery?: string;
   musicReqUrl: string;
   onJobCompleted: () => void;
 }
@@ -80,8 +81,8 @@ function itemKey(title: string, artist: string): string {
   return `${artist.trim().toLowerCase()}::${title.trim().toLowerCase()}`;
 }
 
-export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
-  const [query, setQuery] = useState("");
+export function RequestView({ initialQuery = "", musicReqUrl, onJobCompleted }: RequestViewProps) {
+  const [query, setQuery] = useState(initialQuery);
   const [filterType, setFilterType] = useState<"track" | "album">("track");
   const [results, setResults] = useState<MusicReqSearchItem[]>([]);
   const [searching, setSearching] = useState(false);

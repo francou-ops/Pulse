@@ -2,6 +2,14 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.23] - En pruebas
+
+- Filtro por género en Álbumes, controles adaptables y nueva navegación para móvil y escritorio.
+- Descargas por cuenta, cola con velocidad y tiempo estimado cuando el servidor indica el tamaño, preferencias persistentes y reproducción local con precarga.
+- Transferencia de canción y posición en Pulse Connect, intervalos estables y controles de reproducción y pausa independientes.
+- Servicio de reproducción en Android y exploración de la cola actual desde Android Auto. Compatibilidad experimental con Chromecast y DLNA.
+- Portadas locales en los metadatos de escritorio y comprobaciones de alineación de 16 KB en Android.
+
 ## [v0.3.22] - 2026-12-23
 
 ### Nuevas funciones

@@ -1,7 +1,7 @@
 {
   "name": "pulse-music",
   "private": true,
-  "version": "0.3.4",
+  "version": "0.3.23",
   "description": "Lightweight native Navidrome / OpenSubsonic music client built with Tauri v2, Rust, and React.",
   "type": "module",
   "scripts": {
