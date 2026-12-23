@@ -1,0 +1,39 @@
+# Maintainer: francou-ops
+pkgname=pulse-music
+pkgver=0.3.2
+pkgrel=1
+pkgdesc="Lightweight native Navidrome / OpenSubsonic music client (Tauri v2 + Rust + React)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/francou-ops/Pulse"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'alsa-lib'
+  'libsecret'
+  'openssl'
+)
+makedepends=(
+  'rust'
+  'cargo'
+  'nodejs'
+  'npm'
+  'pkgconf'
+  'base-devel'
+)
+source=("$pkgname-$pkgver.tar.gz::https://github.com/francou-ops/Pulse/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "Pulse-$pkgver"
+  npm ci
+  npx tauri build --no-bundle
+}
+
+package() {
+  cd "Pulse-$pkgver"
+  install -Dm755 "src-tauri/target/release/pulse" "$pkgdir/usr/bin/pulse-music"
+  install -Dm644 "src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/pulse-music.png"
+  install -Dm644 "src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/pulse-music.png"
+  install -Dm644 "packaging/arch/pulse-music.desktop" "$pkgdir/usr/share/applications/pulse-music.desktop"
+}

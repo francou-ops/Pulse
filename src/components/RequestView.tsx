@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   CheckCircle2,
@@ -696,178 +697,182 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
         )}
       </section>
 
-      {/* Album Tracklist Modal */}
-      {selectedAlbum && (
-        <div
-          onClick={() => setSelectedAlbum(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in"
-        >
+      {/* Album Tracklist Modal (rendered in body portal so always viewport-centered) */}
+      {selectedAlbum &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[82vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl"
+            onClick={() => setSelectedAlbum(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm overscroll-contain"
           >
-            {/* Modal Header */}
-            <div className="flex items-start gap-4 border-b border-white/[0.06] p-5">
-              <div className="h-24 w-24 shrink-0 shadow-lg">
-                <RemoteCover
-                  url={selectedAlbum.coverUrl}
-                  alt={selectedAlbum.title}
-                />
-              </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-[10.5px] font-semibold uppercase tracking-widest text-white/40">
-                  Álbum
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[82vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl animate-fade-in"
+            >
+              {/* Modal Header */}
+              <div className="flex shrink-0 items-start gap-4 border-b border-white/[0.06] p-5">
+                <div className="h-24 w-24 shrink-0 shadow-lg">
+                  <RemoteCover
+                    url={selectedAlbum.coverUrl}
+                    alt={selectedAlbum.title}
+                  />
                 </div>
-                <h3 className="truncate text-xl font-bold text-white">
-                  {selectedAlbum.title}
-                </h3>
-                <p className="truncate text-xs text-white/55 tabular-nums">
-                  <button
-                    type="button"
-                    onClick={() => handleSearchArtistAlbums(selectedAlbum.artist)}
-                    className="hover:text-white hover:underline"
-                    title={`Ver todos los álbumes de ${selectedAlbum.artist}`}
-                  >
-                    {selectedAlbum.artist}
-                  </button>
-                  {typeof selectedAlbum.year === "number"
-                    ? ` · ${selectedAlbum.year}`
-                    : ""}
-                  {albumTracks.length > 0
-                    ? ` · ${albumTracks.length} pistas`
-                    : ""}
-                </p>
-                <div className="pt-2">
-                  {renderActionBadge({ ...selectedAlbum, type: "album" }, true)}
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedAlbum(null)}
-                className="rounded-lg p-1.5 text-white/45 transition hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Tracks List */}
-            <div className="flex-1 overflow-y-auto p-3">
-              {loadingTracks ? (
-                <div className="flex items-center justify-center gap-2 py-12 text-xs text-white/45">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Cargando pistas…
-                </div>
-              ) : tracksError ? (
-                <div className="m-2 flex items-center gap-2 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{tracksError}</span>
-                </div>
-              ) : albumTracks.length === 0 ? (
-                <div className="py-10 text-center text-xs text-white/40">
-                  No se encontraron pistas para este álbum.
-                </div>
-              ) : (
-                <div className="space-y-0.5">
-                  {albumTracks.map((track, idx) => (
-                    <div
-                      key={track.id}
-                      className="flex items-center gap-3 rounded-xl px-3 py-2 transition hover:bg-white/[0.05]"
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-widest text-white/40">
+                    Álbum
+                  </div>
+                  <h3 className="truncate text-xl font-bold text-white">
+                    {selectedAlbum.title}
+                  </h3>
+                  <p className="truncate text-xs text-white/55 tabular-nums">
+                    <button
+                      type="button"
+                      onClick={() => handleSearchArtistAlbums(selectedAlbum.artist)}
+                      className="hover:text-white hover:underline"
+                      title={`Ver todos los álbumes de ${selectedAlbum.artist}`}
                     >
-                      <span className="w-6 text-center text-xs tabular-nums text-white/35">
-                        {idx + 1}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-white/95">
-                          {track.title}
+                      {selectedAlbum.artist}
+                    </button>
+                    {typeof selectedAlbum.year === "number"
+                      ? ` · ${selectedAlbum.year}`
+                      : ""}
+                    {albumTracks.length > 0
+                      ? ` · ${albumTracks.length} pistas`
+                      : ""}
+                  </p>
+                  <div className="pt-2">
+                    {renderActionBadge({ ...selectedAlbum, type: "album" }, true)}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSelectedAlbum(null)}
+                  className="rounded-lg p-1.5 text-white/45 transition hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Tracks List */}
+              <div className="flex-1 overflow-y-auto overscroll-contain p-3">
+                {loadingTracks ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-xs text-white/45">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Cargando pistas…
+                  </div>
+                ) : tracksError ? (
+                  <div className="m-2 flex items-center gap-2 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{tracksError}</span>
+                  </div>
+                ) : albumTracks.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-white/40">
+                    No se encontraron pistas para este álbum.
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    {albumTracks.map((track, idx) => (
+                      <div
+                        key={track.id}
+                        className="flex items-center gap-3 rounded-xl px-3 py-2 transition hover:bg-white/[0.05]"
+                      >
+                        <span className="w-6 text-center text-xs tabular-nums text-white/35">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium text-white/95">
+                            {track.title}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSearchArtistAlbums(track.artist)}
+                            className="truncate text-[11px] text-white/45 hover:text-white/80 hover:underline text-left"
+                          >
+                            {track.artist}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleSearchArtistAlbums(track.artist)}
-                          className="truncate text-[11px] text-white/45 hover:text-white/80 hover:underline text-left"
-                        >
-                          {track.artist}
-                        </button>
+                        <span className="text-xs tabular-nums text-white/40 pr-1">
+                          {track.durationSec > 0
+                            ? formatDuration(track.durationSec)
+                            : "—"}
+                        </span>
+                        {renderActionBadge({ ...track, type: "track" })}
                       </div>
-                      <span className="text-xs tabular-nums text-white/40 pr-1">
-                        {track.durationSec > 0
-                          ? formatDuration(track.durationSec)
-                          : "—"}
-                      </span>
-                      {renderActionBadge({ ...track, type: "track" })}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Safe Replacement Confirmation Modal (body portal) */}
+      {replaceTarget &&
+        createPortal(
+          <div
+            onClick={() => setReplaceTarget(null)}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overscroll-contain"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[420px] rounded-2xl border border-white/10 bg-[#14141B] p-5 shadow-2xl space-y-4 animate-fade-in"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-semibold text-white">
+                    ¿Reemplazar en el servidor?
+                  </h4>
+                  <p className="mt-1 text-xs text-white/55 leading-relaxed">
+                    <span className="font-semibold text-white">
+                      {replaceTarget.title}
+                    </span>{" "}
+                    de {replaceTarget.artist} ya está en tu biblioteca. Si
+                    continúas, se volverá a descargar y reemplazará el archivo
+                    existente de forma segura.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplaceTarget(null)}
+                  className="rounded-lg p-1 text-white/40 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {replaceTarget.libraryPath && (
+                <div className="rounded-xl border border-white/[0.06] bg-[#0B0B0F] px-3 py-2 text-[10.5px] font-mono text-white/45 break-all">
+                  {replaceTarget.libraryPath}
                 </div>
               )}
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* Safe Replacement Confirmation Modal */}
-      {replaceTarget && (
-        <div
-          onClick={() => setReplaceTarget(null)}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-fade-in"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] rounded-2xl border border-white/10 bg-[#14141B] p-5 shadow-2xl space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h4 className="text-sm font-semibold text-white">
-                  ¿Reemplazar en el servidor?
-                </h4>
-                <p className="mt-1 text-xs text-white/55 leading-relaxed">
-                  <span className="font-semibold text-white">
-                    {replaceTarget.title}
-                  </span>{" "}
-                  de {replaceTarget.artist} ya está en tu biblioteca. Si
-                  continúas, se volverá a descargar y reemplazará el archivo
-                  existente de forma segura.
-                </p>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReplaceTarget(null)}
+                  className="rounded-xl border border-white/[0.08] bg-white/[0.05] px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/[0.1]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = replaceTarget;
+                    setReplaceTarget(null);
+                    await handleRequest(target, {
+                      replace: true,
+                      replacePath: target.libraryPath || undefined,
+                    });
+                  }}
+                  className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-[#0B0B0F] transition hover:bg-emerald-400"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Reemplazar
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setReplaceTarget(null)}
-                className="rounded-lg p-1 text-white/40 hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
-
-            {replaceTarget.libraryPath && (
-              <div className="rounded-xl border border-white/[0.06] bg-[#0B0B0F] px-3 py-2 text-[10.5px] font-mono text-white/45 break-all">
-                {replaceTarget.libraryPath}
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setReplaceTarget(null)}
-                className="rounded-xl border border-white/[0.08] bg-white/[0.05] px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/[0.1]"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const target = replaceTarget;
-                  setReplaceTarget(null);
-                  await handleRequest(target, {
-                    replace: true,
-                    replacePath: target.libraryPath || undefined,
-                  });
-                }}
-                className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-[#0B0B0F] transition hover:bg-emerald-400"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Reemplazar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

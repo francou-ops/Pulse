@@ -23,3 +23,10 @@
 - **Añadir álbum a playlist…**
 - **Ir al artista**
 - **Copiar “Artista - Álbum”**
+
+## Plataformas
+
+- **macOS Apple Silicon (`aarch64-apple-darwin`):** `.dmg` nativo en cada Release.
+- **Arch Linux / CachyOS (`x86_64` / `aarch64`):** binario nativo con WebKitGTK del sistema (`packaging/arch/PKGBUILD` + `AppImage` / `.deb` en cada Release).
+- **Android (Play Store, planificado):** Tauri v2 Mobile (`npx tauri android init` + `build --aab`) firmado con keystore de Google Play Developer para publicación en Play Store.
+

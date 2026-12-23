@@ -2,6 +2,16 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.2] - 2026-12-23
+
+### Correcciones
+- **Modal de pistas de álbum centrado siempre en pantalla:** los modales de **Pedir** (*tracklist* de álbum y confirmación de reemplazo seguro) ahora se renderizan vía `createPortal(..., document.body)` y cambiamos `.animate-fade-in` a `fill-mode: backwards`. Así dejan de quedar desplazados hacia abajo por el `transform` del contenedor animado.
+- **Scroll bloqueado dentro del modal:** añadido `overscroll-contain` para que hacer scroll en la lista de pistas del álbum nunca mueva ni rebote la página de atrás.
+
+### Linux / CachyOS
+- **Paquete nativo Arch / CachyOS (`packaging/arch/PKGBUILD`):** compila e instala `pulse-music` usando el **WebKitGTK 4.1 del sistema** (sin overhead de AppImage, mínimo consumo de RAM) junto a su entrada de escritorio e iconos (`makepkg -si`).
+- **Roadmap actualizado:** documentado el plan de soporte simultáneo **macOS + Arch/CachyOS** y futuro port a **Android (Tauri v2 + Google Play Store)**.
+
 ## [v0.3.1] - 2026-12-23
 
 ### Novedades en la pestaña "Pedir" (`music-req`)

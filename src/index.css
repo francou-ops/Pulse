@@ -114,7 +114,7 @@ input[type="range"].pulse-slider:hover::-webkit-slider-thumb {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.22s ease-out both;
+  animation: fadeIn 0.22s ease-out backwards;
 }
 
 @keyframes overlayIn {
@@ -129,5 +129,5 @@ input[type="range"].pulse-slider:hover::-webkit-slider-thumb {
 }
 
 .animate-overlay-in {
-  animation: overlayIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: overlayIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }

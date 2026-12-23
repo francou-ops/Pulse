@@ -30,17 +30,20 @@ El instalador nativo (sin Rosetta) se genera en:
 - `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Pulse_*.dmg`
 - `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Pulse.app`
 
-### Arch Linux (binario / `.AppImage`)
+### Arch Linux / CachyOS (nativo, mínima RAM)
 
-Requisitos en Arch:
+**Opción recomendada (paquete nativo con `PKGBUILD`, sin overhead de AppImage):**
+
+```bash
+git clone https://github.com/francou-ops/Pulse.git
+cd Pulse/packaging/arch
+makepkg -si
+```
+
+**O compilación manual / `.AppImage`:**
 
 ```bash
 sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool alsa-lib libsecret
-```
-
-Compilación:
-
-```bash
 npm install
 npm run tauri build
 ```
