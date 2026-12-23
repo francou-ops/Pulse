@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android;
 mod audio;
 mod cache;
 mod config;
@@ -695,6 +697,8 @@ async fn connect_poll_commands(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::plugin());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())

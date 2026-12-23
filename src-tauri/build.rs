@@ -1,5 +1,6 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
         // oboe/cpal require the Android NDK C++ runtime (c++_shared).
         // CRITICAL: Put the API 24 directory BEFORE the parent sysroot dir so
         // the linker resolves libc.so (dynamic Bionic) instead of libc.a (static)!
