@@ -1,6 +1,7 @@
 import { Heart, ListPlus, MoreHorizontal, Pause, Play } from "lucide-react";
 import type { Song } from "../types";
 import { formatDuration } from "../utils";
+import { CoverArt } from "./CoverArt";
 
 interface SongRowProps {
   song: Song;
@@ -12,6 +13,7 @@ interface SongRowProps {
   onEnqueue: (song: Song) => void;
   onOpenMenu?: (song: Song, x: number, y: number) => void;
   showArtist?: boolean;
+  showCover?: boolean;
 }
 
 export function SongRow({
@@ -24,6 +26,7 @@ export function SongRow({
   onEnqueue,
   onOpenMenu,
   showArtist = false,
+  showCover = false,
 }: SongRowProps) {
   return (
     <div
@@ -39,7 +42,28 @@ export function SongRow({
           : "text-white/80 hover:bg-white/[0.05]"
       }`}
     >
-      {/* Index / Play button */}
+      {/* Index / Cover / Play button */}
+      {showCover ? (
+        <button
+          onClick={onPlay}
+          className="relative h-9 w-9 overflow-hidden rounded-lg bg-white/10"
+          aria-label={`Reproducir ${song.title}`}
+        >
+          <CoverArt
+            coverId={song.coverArt}
+            alt={song.title}
+            size={96}
+            className="h-full w-full object-cover"
+          />
+          <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition group-hover:opacity-100">
+            {isCurrent && isPlaying ? (
+              <Pause className="h-3.5 w-3.5 fill-white text-white" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-white text-white" />
+            )}
+          </span>
+        </button>
+      ) : (
       <button
         onClick={onPlay}
         className="flex h-7 w-7 items-center justify-center rounded-lg text-white/45 transition hover:text-white"
@@ -79,6 +103,7 @@ export function SongRow({
           )}
         </span>
       </button>
+      )}
 
       {/* Title & Artist */}
       <div className="min-w-0">

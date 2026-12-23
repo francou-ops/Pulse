@@ -1158,6 +1158,7 @@ export function App() {
                             song={song}
                             index={idx}
                             showArtist
+                            showCover
                             isCurrent={playback.currentSong?.id === song.id}
                             isPlaying={playback.isPlaying}
                             onPlay={() => api.playQueue(starred.songs, idx)}
