@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lightweight native Navidrome / OpenSubsonic music client"
 authors = ["francou-ops"]
 edition = "2021"

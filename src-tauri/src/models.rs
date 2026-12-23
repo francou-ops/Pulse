@@ -282,10 +282,16 @@ pub struct MusicReqSearchItem {
     pub artist: String,
     #[serde(default)]
     pub album: String,
+    #[serde(default)]
+    pub album_id: Option<String>,
     pub year: Option<u32>,
     #[serde(default)]
     pub duration_sec: u32,
     pub cover_url: Option<String>,
+    #[serde(default)]
+    pub in_library: bool,
+    #[serde(default)]
+    pub library_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -299,6 +305,10 @@ pub struct MusicReqRequestBody {
     pub year: Option<u32>,
     pub duration_sec: u32,
     pub cover_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

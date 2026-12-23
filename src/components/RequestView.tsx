@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Disc3,
   Download,
@@ -90,6 +91,7 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
   const [jobsError, setJobsError] = useState<string | null>(null);
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [requestingIds, setRequestingIds] = useState<Set<string>>(new Set());
+  const [resolvingAlbumId, setResolvingAlbumId] = useState<string | null>(null);
 
   // Album tracklist modal state
   const [selectedAlbum, setSelectedAlbum] = useState<MusicReqSearchItem | null>(
@@ -98,6 +100,11 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
   const [albumTracks, setAlbumTracks] = useState<MusicReqSearchItem[]>([]);
   const [loadingTracks, setLoadingTracks] = useState(false);
   const [tracksError, setTracksError] = useState<string | null>(null);
+
+  // Safe replacement confirmation modal state
+  const [replaceTarget, setReplaceTarget] = useState<MusicReqSearchItem | null>(
+    null
+  );
 
   const prevDoneIdsRef = useRef<Set<string>>(new Set());
   const firstJobsFetchRef = useRef(true);
@@ -156,15 +163,21 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
     return () => clearInterval(timer);
   }, [hasActiveJobs, fetchJobs]);
 
-  // Close album modal with Escape
+  // Close modals with Escape
   useEffect(() => {
-    if (!selectedAlbum) return;
+    if (!selectedAlbum && !replaceTarget) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelectedAlbum(null);
+      if (e.key === "Escape") {
+        if (replaceTarget) {
+          setReplaceTarget(null);
+        } else {
+          setSelectedAlbum(null);
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedAlbum]);
+  }, [selectedAlbum, replaceTarget]);
 
   // Debounced search against music-req backend
   useEffect(() => {
@@ -224,7 +237,53 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
     }
   }
 
-  async function handleRequest(item: MusicReqSearchItem) {
+  async function handleOpenAlbumFromItem(item: MusicReqSearchItem) {
+    if (item.type === "album" || filterType === "album") {
+      await openAlbumTracks(item);
+      return;
+    }
+    if (item.albumId) {
+      await openAlbumTracks({
+        ...item,
+        id: item.albumId,
+        type: "album",
+        title: item.album || item.title,
+      });
+      return;
+    }
+    if (!item.album.trim()) return;
+    setResolvingAlbumId(item.id);
+    setSearchError(null);
+    try {
+      const found = await api.musicReqSearch(
+        `${item.artist} ${item.album}`.trim(),
+        "album"
+      );
+      if (found.length > 0) {
+        await openAlbumTracks(found[0]);
+      } else {
+        setSearchError(`No se encontró el álbum "${item.album}" de ${item.artist}.`);
+      }
+    } catch (err) {
+      setSearchError(typeof err === "string" ? err : String(err));
+    } finally {
+      setResolvingAlbumId(null);
+    }
+  }
+
+  function handleSearchArtistAlbums(artist: string) {
+    const clean = artist.trim();
+    if (!clean) return;
+    setReplaceTarget(null);
+    setSelectedAlbum(null);
+    setFilterType("album");
+    setQuery(clean);
+  }
+
+  async function handleRequest(
+    item: MusicReqSearchItem,
+    opts?: { replace?: boolean; replacePath?: string }
+  ) {
     setRequestingIds((prev) => new Set(prev).add(item.id));
     setSearchError(null);
     try {
@@ -236,6 +295,12 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
         year: item.year ?? null,
         durationSec: item.durationSec,
         coverUrl: item.coverUrl,
+        ...(opts?.replace
+          ? {
+              replace: true,
+              ...(opts.replacePath ? { replacePath: opts.replacePath } : {}),
+            }
+          : {}),
       });
       await fetchJobs(true);
     } catch (err) {
@@ -263,29 +328,55 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
     const isSubmitting = requestingIds.has(item.id);
     const statusInfo = existingJob ? STATUS_META[existingJob.status] : null;
 
-    if (existingJob && existingJob.status !== "error") {
+    if (existingJob && ACTIVE_STATUSES.has(existingJob.status)) {
       return (
         <div
           className={`shrink-0 flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium ${statusInfo?.color || "text-white/70"}`}
         >
-          {existingJob.status === "done" ? (
-            <CheckCircle2 className="h-3.5 w-3.5" />
-          ) : (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          )}
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
           <span className="max-w-[110px] truncate tabular-nums">
-            {existingJob.status === "done"
-              ? "Descargada"
-              : existingJob.status === "downloading"
-                ? `${Math.round(existingJob.progress)}%`
-                : "En cola"}
+            {existingJob.status === "downloading"
+              ? `${Math.round(existingJob.progress)}%`
+              : "En cola"}
           </span>
+        </div>
+      );
+    }
+
+    if (item.inLibrary) {
+      return (
+        <button
+          type="button"
+          disabled={isSubmitting}
+          onClick={(e) => {
+            e.stopPropagation();
+            setReplaceTarget(item);
+          }}
+          title="Ya está en tu biblioteca (clic para reemplazar)"
+          className="shrink-0 flex items-center gap-1 rounded-xl border border-emerald-400/25 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400/40 hover:bg-emerald-500/25 disabled:opacity-50"
+        >
+          {isSubmitting ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Check className="h-3.5 w-3.5" />
+          )}
+          Ya está ✓
+        </button>
+      );
+    }
+
+    if (existingJob && existingJob.status === "done") {
+      return (
+        <div className="shrink-0 flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium text-emerald-300">
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          <span>Descargada</span>
         </div>
       );
     }
 
     return (
       <button
+        type="button"
         disabled={isSubmitting}
         onClick={(e) => {
           e.stopPropagation();
@@ -361,7 +452,7 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
           onChange={(e) => setQuery(e.target.value)}
           placeholder={
             filterType === "track"
-              ? "Buscar canción para descargar (ej: Drake, Daft Punk, Kendrick)…"
+              ? "Buscar canción (clic en artista o álbum para explorar)…"
               : "Buscar álbum completo (clic en un álbum para ver pistas)…"
           }
           className="w-full rounded-2xl border border-white/[0.08] bg-[#14141B]/90 py-3.5 pl-11 pr-4 text-sm text-white placeholder:text-white/30 outline-none transition focus:border-white/25 focus:ring-2 focus:ring-white/10"
@@ -392,31 +483,85 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {results.map((item) => {
                 const isAlbum = filterType === "album" || item.type === "album";
+                const isResolving = resolvingAlbumId === item.id;
                 return (
                   <div
                     key={item.id}
-                    onClick={() => isAlbum && openAlbumTracks(item)}
+                    onClick={() => isAlbum && handleOpenAlbumFromItem(item)}
                     className={`flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#14141B]/80 p-3 transition hover:border-white/[0.12] hover:bg-[#191922] ${
                       isAlbum ? "cursor-pointer" : ""
                     }`}
                   >
-                    <div className="h-14 w-14 shrink-0 shadow-md">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenAlbumFromItem(item);
+                      }}
+                      title={`Ver pistas de ${item.album || item.title}`}
+                      className="h-14 w-14 shrink-0 shadow-md rounded-xl transition hover:opacity-90"
+                    >
                       <RemoteCover url={item.coverUrl} alt={item.title} />
-                    </div>
+                    </button>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-white">
-                        {item.title}
-                      </div>
-                      <div className="truncate text-xs text-white/55">
+                      {isAlbum ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenAlbumFromItem(item);
+                          }}
+                          title={`Ver pistas de ${item.title}`}
+                          className="block max-w-full truncate text-left text-sm font-semibold text-white hover:underline"
+                        >
+                          {item.title}
+                        </button>
+                      ) : (
+                        <div className="truncate text-sm font-semibold text-white">
+                          {item.title}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSearchArtistAlbums(item.artist);
+                        }}
+                        title={`Ver todos los álbumes de ${item.artist}`}
+                        className="block max-w-full truncate text-left text-xs text-white/55 hover:text-white/90 hover:underline"
+                      >
                         {item.artist}
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-white/35 tabular-nums">
-                        {item.album}
-                        {typeof item.year === "number" ? ` · ${item.year}` : ""}
-                        {item.durationSec > 0
-                          ? ` · ${formatDuration(item.durationSec)}`
-                          : ""}
-                        {isAlbum ? " · Ver pistas" : ""}
+                      </button>
+                      <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-white/35 tabular-nums">
+                        {!isAlbum && item.album ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenAlbumFromItem(item);
+                            }}
+                            title={`Ver pistas de ${item.album}`}
+                            className="inline-flex items-center gap-1 truncate text-left hover:text-white/75 hover:underline"
+                          >
+                            {isResolving && (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                            )}
+                            <span className="truncate">{item.album}</span>
+                          </button>
+                        ) : (
+                          <span className="truncate">{item.album}</span>
+                        )}
+                        {typeof item.year === "number" && (
+                          <span className="shrink-0">· {item.year}</span>
+                        )}
+                        {item.durationSec > 0 && (
+                          <span className="shrink-0">
+                            · {formatDuration(item.durationSec)}
+                          </span>
+                        )}
+                        {isAlbum && (
+                          <span className="shrink-0">· Ver pistas</span>
+                        )}
                       </div>
                     </div>
                     {renderActionBadge(item)}
@@ -490,9 +635,13 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
                         <span className="truncate text-sm font-medium text-white block">
                           {job.title}
                         </span>
-                        <span className="truncate text-xs text-white/45 block">
+                        <button
+                          type="button"
+                          onClick={() => handleSearchArtistAlbums(job.artist)}
+                          className="truncate text-xs text-white/45 hover:text-white/80 hover:underline block text-left"
+                        >
                           {job.artist}
-                        </span>
+                        </button>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
@@ -560,7 +709,7 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[82vh] w-full max-w-[620px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl"
+            className="flex max-h-[82vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl"
           >
             {/* Modal Header */}
             <div className="flex items-start gap-4 border-b border-white/[0.06] p-5">
@@ -578,7 +727,14 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
                   {selectedAlbum.title}
                 </h3>
                 <p className="truncate text-xs text-white/55 tabular-nums">
-                  {selectedAlbum.artist}
+                  <button
+                    type="button"
+                    onClick={() => handleSearchArtistAlbums(selectedAlbum.artist)}
+                    className="hover:text-white hover:underline"
+                    title={`Ver todos los álbumes de ${selectedAlbum.artist}`}
+                  >
+                    {selectedAlbum.artist}
+                  </button>
                   {typeof selectedAlbum.year === "number"
                     ? ` · ${selectedAlbum.year}`
                     : ""}
@@ -628,9 +784,13 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
                         <div className="truncate text-sm font-medium text-white/95">
                           {track.title}
                         </div>
-                        <div className="truncate text-[11px] text-white/45">
+                        <button
+                          type="button"
+                          onClick={() => handleSearchArtistAlbums(track.artist)}
+                          className="truncate text-[11px] text-white/45 hover:text-white/80 hover:underline text-left"
+                        >
                           {track.artist}
-                        </div>
+                        </button>
                       </div>
                       <span className="text-xs tabular-nums text-white/40 pr-1">
                         {track.durationSec > 0
@@ -642,6 +802,73 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Safe Replacement Confirmation Modal */}
+      {replaceTarget && (
+        <div
+          onClick={() => setReplaceTarget(null)}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-2xl border border-white/10 bg-[#14141B] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-semibold text-white">
+                  ¿Reemplazar en el servidor?
+                </h4>
+                <p className="mt-1 text-xs text-white/55 leading-relaxed">
+                  <span className="font-semibold text-white">
+                    {replaceTarget.title}
+                  </span>{" "}
+                  de {replaceTarget.artist} ya está en tu biblioteca. Si
+                  continúas, se volverá a descargar y reemplazará el archivo
+                  existente de forma segura.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplaceTarget(null)}
+                className="rounded-lg p-1 text-white/40 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {replaceTarget.libraryPath && (
+              <div className="rounded-xl border border-white/[0.06] bg-[#0B0B0F] px-3 py-2 text-[10.5px] font-mono text-white/45 break-all">
+                {replaceTarget.libraryPath}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setReplaceTarget(null)}
+                className="rounded-xl border border-white/[0.08] bg-white/[0.05] px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/[0.1]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = replaceTarget;
+                  setReplaceTarget(null);
+                  await handleRequest(target, {
+                    replace: true,
+                    replacePath: target.libraryPath || undefined,
+                  });
+                }}
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-[#0B0B0F] transition hover:bg-emerald-400"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Reemplazar
+              </button>
             </div>
           </div>
         </div>

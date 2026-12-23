@@ -2,6 +2,14 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.1] - 2026-12-23
+
+### Novedades en la pestaña "Pedir" (`music-req`)
+- **Resultados navegables — Álbum:** hacer clic en el nombre del álbum (o su portada) desde una canción o un álbum abre el modal con su *tracklist* vía `GET /api/album/:id/tracks`. Si la canción no trae `albumId`, busca automáticamente `GET /api/search?q=<artist> <album>&type=album` y abre el primer resultado.
+- **Resultados navegables — Artista:** hacer clic en el nombre del artista (en tarjetas, descargas o cabecera del modal) cambia automáticamente el filtro a **Álbumes** y busca `GET /api/search?q=<artista>&type=album`.
+- **Estado `inLibrary` + reemplazo seguro:** las pistas o álbumes que ya están en tu biblioteca muestran un botón verde suave **"Ya está ✓"**. Al pulsarlo, abre un modal de confirmación que muestra `libraryPath` y envía `POST /api/request` con `replace: true, replacePath`.
+- **Mantiene ETA (`etaSec`)** junto a `speedBytesSec` en Descargas y `year: Option<u32>` seguro.
+
 ## [v0.3.0] - 2026-12-23
 
 ### Nuevas funciones

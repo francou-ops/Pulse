@@ -150,9 +150,12 @@ export interface MusicReqSearchItem {
   title: string;
   artist: string;
   album: string;
+  albumId?: string | null;
   year: number | null;
   durationSec: number;
   coverUrl: string | null;
+  inLibrary?: boolean;
+  libraryPath?: string | null;
 }
 
 export interface MusicReqRequestBody {
@@ -163,6 +166,8 @@ export interface MusicReqRequestBody {
   year: number | null;
   durationSec: number;
   coverUrl: string | null;
+  replace?: boolean;
+  replacePath?: string;
 }
 
 export interface MusicReqRequestResponse {
