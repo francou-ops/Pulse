@@ -27,7 +27,7 @@ const QUALITY_OPTIONS: {
   { value: "original", label: "Original", desc: "FLAC / sin transcodificar" },
   { value: "mp3_320", label: "MP3 320", desc: "Alta calidad" },
   { value: "mp3_192", label: "MP3 192", desc: "Equilibrado (Tailscale)" },
-  { value: "opus_160", label: "OGG 160", desc: "Vorbis · eficiente y nítido" },
+  { value: "opus_160", label: "MP3 128", desc: "Ahorro de datos · universal" },
 ];
 
 interface PlayerBarProps {
