@@ -541,7 +541,7 @@ impl AudioEngine {
 
                                         // 1) Try native live seek on the active sink first (instant, zero glitch)
                                         let live_seek_ok = if let Some(s) = sink.as_ref() {
-                                            s.try_seek(target_dur).is_ok()
+                                            !s.empty() && s.try_seek(target_dur).is_ok()
                                         } else {
                                             false
                                         };

@@ -2,6 +2,12 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.19] - 2026-12-23
+
+### Correcciones
+- **Seek desde la letra tras terminar la canción:** en `audio.rs`, `AudioCommand::Seek` ahora verifica `!s.empty()` antes de `try_seek`, recreando el decodificador desde `current_bytes` si la pista ya había finalizado (macOS + Linux + Android).
+- **CI sin duplicados:** `build.yml` ahora se ejecuta solo en tags `v*`, PRs o `workflow_dispatch` (ya no duplica builds al hacer push a `main`).
+
 ## [v0.3.17] - 2026-12-23
 
 ### Nuevas funciones
