@@ -13,6 +13,7 @@ export interface AppConfig {
   lrclibEnabled: boolean;
   volume: number;
   scrobbleEnabled: boolean;
+  musicReqUrl: string;
 }
 
 export interface ConnectionStatus {
@@ -141,4 +142,42 @@ export interface CacheStats {
   coverCount: number;
   lyricsCount: number;
   totalBytes: number;
+}
+
+export interface MusicReqSearchItem {
+  id: string;
+  type: "track" | "album";
+  title: string;
+  artist: string;
+  album: string;
+  year: number | null;
+  durationSec: number;
+  coverUrl: string | null;
+}
+
+export interface MusicReqRequestBody {
+  type: "track" | "album";
+  title: string;
+  artist: string;
+  album: string;
+  year: number | null;
+  durationSec: number;
+  coverUrl: string | null;
+}
+
+export interface MusicReqRequestResponse {
+  jobId: string;
+  status: string;
+}
+
+export interface MusicReqJob {
+  jobId: string;
+  title: string;
+  artist: string;
+  coverUrl: string | null;
+  status: "searching" | "downloading" | "tagging" | "done" | "error";
+  progress: number;
+  speedBytesSec: number;
+  errorMsg: string | null;
+  retryCount: number;
 }

@@ -10,6 +10,10 @@ import type {
   CoverArtPayload,
   HomeData,
   LyricsPayload,
+  MusicReqJob,
+  MusicReqRequestBody,
+  MusicReqRequestResponse,
+  MusicReqSearchItem,
   PlaybackState,
   Playlist,
   PlaylistDetail,
@@ -20,8 +24,8 @@ import type {
   StreamingQuality,
 } from "./types";
 
-// Tiny in-memory LRU cache (max 64 entries) to keep WebView RAM ultra-low
-const MEMORY_COVER_LIMIT = 64;
+// Tiny in-memory LRU cache (max 24 entries) to keep WebView Graphics & Media RAM ultra-low
+const MEMORY_COVER_LIMIT = 24;
 const memoryCoverCache = new Map<string, CoverArtPayload>();
 const pendingCovers = new Map<string, Promise<CoverArtPayload>>();
 
@@ -77,12 +81,16 @@ export const api = {
   updateSettings: (
     streamingQuality: StreamingQuality,
     lrclibEnabled: boolean,
-    scrobbleEnabled: boolean
+    scrobbleEnabled: boolean,
+    musicReqUrl?: string,
+    musicReqApiKey?: string
   ) =>
     invoke<AppConfig>("update_settings", {
       streamingQuality,
       lrclibEnabled,
       scrobbleEnabled,
+      musicReqUrl,
+      musicReqApiKey,
     }),
   pingServer: () => invoke<string>("ping_server"),
   getHome: () => invoke<HomeData>("get_home"),
@@ -125,4 +133,36 @@ export const api = {
   moveQueueItem: (from: number, to: number) =>
     invoke<void>("move_queue_item", { from, to }),
   clearQueue: () => invoke<void>("clear_queue"),
+  musicReqSearch: (query: string, itemType: "track" | "album") =>
+    invoke<MusicReqSearchItem[]>("music_req_search", { query, itemType }),
+  musicReqRequest: (body: MusicReqRequestBody) =>
+    invoke<MusicReqRequestResponse>("music_req_request", { body }),
+  musicReqJobs: () => invoke<MusicReqJob[]>("music_req_jobs"),
+  musicReqDeleteJob: (jobId: string) =>
+    invoke<void>("music_req_delete_job", { jobId }),
+  fetchRemoteImage: async (url: string): Promise<CoverArtPayload> => {
+    const key = `remote_${url}`;
+    const hit = memoryCoverCache.get(key);
+    if (hit) {
+      memoryCoverCache.delete(key);
+      memoryCoverCache.set(key, hit);
+      return hit;
+    }
+    const existing = pendingCovers.get(key);
+    if (existing) return existing;
+    const promise = invoke<CoverArtPayload>("fetch_remote_image", { url })
+      .then((payload) => {
+        if (memoryCoverCache.size >= MEMORY_COVER_LIMIT) {
+          const oldestKey = memoryCoverCache.keys().next().value;
+          if (oldestKey) memoryCoverCache.delete(oldestKey);
+        }
+        memoryCoverCache.set(key, payload);
+        return payload;
+      })
+      .finally(() => {
+        pendingCovers.delete(key);
+      });
+    pendingCovers.set(key, promise);
+    return promise;
+  },
 };

@@ -82,3 +82,25 @@ pub fn normalize_server_url(raw: &str) -> Result<String, String> {
         Ok(trimmed.to_string())
     }
 }
+
+pub fn store_music_req_api_key(server_url: &str, api_key: &str) -> Result<(), String> {
+    let account = format!("music-req@{server_url}");
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
+        .map_err(|e| format!("Error accediendo al llavero del sistema: {e}"))?;
+    if api_key.trim().is_empty() {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("Error eliminando clave de music-req del llavero: {e}")),
+        }
+    } else {
+        entry
+            .set_password(api_key.trim())
+            .map_err(|e| format!("No se pudo guardar la API key en el llavero: {e}"))
+    }
+}
+
+pub fn load_music_req_api_key(server_url: &str) -> Option<String> {
+    let account = format!("music-req@{server_url}");
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &account).ok()?;
+    entry.get_password().ok().filter(|s| !s.trim().is_empty())
+}

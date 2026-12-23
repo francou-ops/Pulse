@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
 import {
   Heart,
   ListMusic,
@@ -52,13 +52,14 @@ export function PlayerBar({
   onAccent,
 }: PlayerBarProps) {
   const song = playback.currentSong;
+  const barRef = useRef<HTMLDivElement | null>(null);
   const [seeking, setSeeking] = useState(false);
   const [draftPos, setDraftPos] = useState(0);
   const [mutedPrev, setMutedPrev] = useState(0.8);
 
+  const duration = playback.durationSecs > 0 ? playback.durationSecs : song?.duration || 0;
   const displayedPos = seeking ? draftPos : playback.positionSecs;
-  const duration = playback.durationSecs || song?.duration || 0;
-  const progressPct = duration > 0 ? Math.min(100, (displayedPos / duration) * 100) : 0;
+  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (displayedPos / duration) * 100)) : 0;
   const badge = formatAudioBadge(song, playback.qualityLabel);
 
   useEffect(() => {
@@ -83,8 +84,43 @@ export function PlayerBar({
     }
   }
 
+  function handleVolumeWheel(e: WheelEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.04 : -0.04;
+    const next = Math.min(1, Math.max(0, playback.volume + delta));
+    onVolume(Number(next.toFixed(2)));
+  }
+
+  function calcSeekSeconds(clientX: number): number {
+    const el = barRef.current;
+    if (!el || duration <= 0) return 0;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    return ratio * duration;
+  }
+
+  function handleSeekPointerDown(e: PointerEvent<HTMLDivElement>) {
+    if (!song || duration <= 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setSeeking(true);
+    setDraftPos(calcSeekSeconds(e.clientX));
+  }
+
+  function handleSeekPointerMove(e: PointerEvent<HTMLDivElement>) {
+    if (!seeking || !song) return;
+    setDraftPos(calcSeekSeconds(e.clientX));
+  }
+
+  function handleSeekPointerUp(e: PointerEvent<HTMLDivElement>) {
+    if (!seeking || !song) return;
+    const target = calcSeekSeconds(e.clientX);
+    setSeeking(false);
+    setDraftPos(target);
+    onSeek(target);
+  }
+
   return (
-    <footer className="relative z-30 flex h-[78px] shrink-0 items-center justify-between gap-4 border-t border-white/[0.06] bg-[#111117]/90 px-4 backdrop-blur-2xl">
+    <footer className="relative z-30 flex h-[80px] shrink-0 items-center justify-between gap-4 border-t border-white/[0.06] bg-[#111117]/92 px-4 backdrop-blur-2xl">
       {/* Subtle accent tint along top edge */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-40 transition-colors duration-700"
@@ -93,12 +129,12 @@ export function PlayerBar({
         }}
       />
 
-      {/* Left: Now Playing */}
-      <div className="flex w-[28%] min-w-[200px] items-center gap-3">
+      {/* Left: Now Playing + Confirmed Audio Quality Badge */}
+      <div className="flex w-[30%] min-w-[220px] items-center gap-3">
         <CoverArt
           coverId={song?.coverArt}
           alt={song?.title || "Sin reproducción"}
-          size={180}
+          size={96}
           rounded="rounded-lg"
           onAccent={onAccent}
           className="h-12 w-12 shrink-0 shadow-md ring-1 ring-white/[0.08]"
@@ -106,8 +142,25 @@ export function PlayerBar({
         <div className="min-w-0 flex-1">
           {song ? (
             <>
-              <div className="truncate text-[13px] font-semibold text-white">
-                {song.title}
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="truncate text-[13px] font-semibold text-white">
+                  {song.title}
+                </div>
+                {badge && (
+                  <span
+                    title={`Calidad confirmada: ${badge.format} ${badge.detail}`.trim()}
+                    className="shrink-0 inline-flex items-center gap-1 rounded border border-white/[0.12] bg-white/[0.06] px-1.5 py-[1px] text-[9.5px] font-semibold tracking-wide text-white/85 tabular-nums"
+                  >
+                    <span style={{ color: "rgb(var(--accent-rgb))" }}>
+                      {badge.format}
+                    </span>
+                    {badge.detail && (
+                      <span className="text-white/55 font-medium">
+                        {badge.detail}
+                      </span>
+                    )}
+                  </span>
+                )}
               </div>
               <div className="truncate text-[11.5px] text-white/50">
                 {song.artist}
@@ -120,7 +173,7 @@ export function PlayerBar({
         {song && (
           <button
             onClick={() => onToggleStar(song)}
-            className={`rounded-lg p-1.5 transition ${
+            className={`rounded-lg p-1.5 transition shrink-0 ${
               song.starred
                 ? "text-pink-400"
                 : "text-white/35 hover:text-white"
@@ -132,7 +185,7 @@ export function PlayerBar({
         )}
       </div>
 
-      {/* Center: Controls & Seek */}
+      {/* Center: Controls & Interactive Pointer Seek Bar */}
       <div className="flex max-w-[520px] flex-1 flex-col items-center gap-1.5">
         <div className="flex items-center gap-4">
           <button
@@ -211,10 +264,26 @@ export function PlayerBar({
           <span className="w-9 text-right text-[10.5px] tabular-nums text-white/45">
             {formatDuration(displayedPos)}
           </span>
-          <div className="relative flex flex-1 items-center">
-            <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-white/15">
+          <div
+            ref={barRef}
+            onPointerDown={handleSeekPointerDown}
+            onPointerMove={handleSeekPointerMove}
+            onPointerUp={handleSeekPointerUp}
+            onPointerCancel={handleSeekPointerUp}
+            className={`group relative flex h-4 flex-1 items-center touch-none ${
+              song ? "cursor-pointer" : "cursor-default"
+            }`}
+            role="slider"
+            aria-label="Progreso de reproducción"
+            aria-valuemin={0}
+            aria-valuemax={Math.floor(duration)}
+            aria-valuenow={Math.floor(displayedPos)}
+          >
+            <div className="relative h-[4px] w-full overflow-hidden rounded-full bg-white/15 group-hover:h-[5px] transition-[height]">
               <div
-                className="h-full rounded-full transition-[width] duration-75"
+                className={`h-full rounded-full ${
+                  seeking ? "" : "transition-[width] duration-150 linear"
+                }`}
                 style={{
                   width: `${progressPct}%`,
                   backgroundColor: song
@@ -223,26 +292,16 @@ export function PlayerBar({
                 }}
               />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={duration || 1}
-              step={0.5}
-              value={displayedPos}
-              disabled={!song}
-              onMouseDown={() => setSeeking(true)}
-              onTouchStart={() => setSeeking(true)}
-              onChange={(e) => setDraftPos(Number(e.target.value))}
-              onMouseUp={(e) => {
-                setSeeking(false);
-                onSeek(Number((e.target as HTMLInputElement).value));
-              }}
-              onTouchEnd={(e) => {
-                setSeeking(false);
-                onSeek(Number((e.target as HTMLInputElement).value));
-              }}
-              className="pulse-slider relative z-10 w-full opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity"
-            />
+            {song && (
+              <div
+                className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform ${
+                  seeking
+                    ? "scale-110 opacity-100"
+                    : "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100"
+                }`}
+                style={{ left: `${progressPct}%` }}
+              />
+            )}
           </div>
           <span className="w-9 text-[10.5px] tabular-nums text-white/45">
             {formatDuration(duration)}
@@ -250,20 +309,8 @@ export function PlayerBar({
         </div>
       </div>
 
-      {/* Right: Quality Badge, Lyrics, Queue, Volume */}
-      <div className="flex w-[28%] min-w-[210px] items-center justify-end gap-2.5">
-        {badge && (
-          <div
-            title={`${badge.format} ${badge.detail}`.trim()}
-            className="hidden xl:flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium tracking-wide text-white/70"
-          >
-            <span className="font-semibold text-white">{badge.format}</span>
-            {badge.detail && (
-              <span className="text-white/45 tabular-nums">{badge.detail}</span>
-            )}
-          </div>
-        )}
-
+      {/* Right: Lyrics, Queue, Volume (with mouse-wheel support) */}
+      <div className="flex w-[26%] min-w-[180px] items-center justify-end gap-2">
         <button
           onClick={onToggleLyrics}
           title="Letras"
@@ -290,7 +337,11 @@ export function PlayerBar({
           <ListMusic className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-1.5 pl-1">
+        <div
+          onWheel={handleVolumeWheel}
+          className="flex items-center gap-1.5 pl-1 py-2"
+          title={`Volumen: ${Math.round(playback.volume * 100)}% (usa la rueda del ratón)`}
+        >
           <button
             onClick={handleMuteToggle}
             className="text-white/50 transition hover:text-white"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { HardDrive, LogOut, Trash2, X } from "lucide-react";
+import { Check, HardDrive, KeyRound, LogOut, Server, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { AppConfig, CacheStats, StreamingQuality } from "../types";
 import { formatBytes } from "../utils";
@@ -33,8 +33,14 @@ export function SettingsModal({
   );
   const [lrclib, setLrclib] = useState(config.lrclibEnabled);
   const [scrobble, setScrobble] = useState(config.scrobbleEnabled);
+  const [musicReqUrl, setMusicReqUrl] = useState(
+    config.musicReqUrl || "http://192.168.10.26:5056"
+  );
+  const [musicReqApiKey, setMusicReqApiKey] = useState("");
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
@@ -49,12 +55,29 @@ export function SettingsModal({
   async function save(
     nextQ = quality,
     nextLrc = lrclib,
-    nextScrob = scrobble
+    nextScrob = scrobble,
+    nextReqUrl?: string,
+    nextApiKey?: string
   ) {
     setSaving(true);
+    setError(null);
     try {
-      const updated = await api.updateSettings(nextQ, nextLrc, nextScrob);
+      const updated = await api.updateSettings(
+        nextQ,
+        nextLrc,
+        nextScrob,
+        nextReqUrl,
+        nextApiKey
+      );
       onConfigUpdated(updated);
+      setMusicReqUrl(updated.musicReqUrl);
+      if (nextApiKey !== undefined) {
+        setMusicReqApiKey("");
+        setSavedNotice(true);
+        setTimeout(() => setSavedNotice(false), 1800);
+      }
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
     } finally {
       setSaving(false);
     }
@@ -78,7 +101,7 @@ export function SettingsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[460px] rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl overflow-hidden"
+        className="w-full max-w-[490px] max-h-[88vh] overflow-y-auto rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <h2 className="text-base font-semibold text-white">Ajustes</h2>
@@ -162,6 +185,68 @@ export function SettingsModal({
                 className="h-4 w-4 accent-violet-500"
               />
             </label>
+          </div>
+
+          {/* music-req service config */}
+          <div className="space-y-3 border-t border-white/[0.06] pt-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-white/40">
+              Servicio music-req (Pestaña Pedir)
+            </div>
+            <div className="space-y-2">
+              <div className="relative">
+                <Server className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/35" />
+                <input
+                  type="text"
+                  value={musicReqUrl}
+                  onChange={(e) => setMusicReqUrl(e.target.value)}
+                  placeholder="http://192.168.10.26:5056"
+                  className="w-full rounded-xl border border-white/[0.08] bg-[#0B0B0F] py-2 pl-9 pr-3 text-xs text-white placeholder:text-white/25 outline-none focus:border-white/25"
+                />
+              </div>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/35" />
+                <input
+                  type="password"
+                  value={musicReqApiKey}
+                  onChange={(e) => setMusicReqApiKey(e.target.value)}
+                  placeholder="API key opcional (se guarda en el Llavero)"
+                  autoComplete="off"
+                  className="w-full rounded-xl border border-white/[0.08] bg-[#0B0B0F] py-2 pl-9 pr-3 text-xs text-white placeholder:text-white/25 outline-none focus:border-white/25"
+                />
+              </div>
+              <div className="flex items-center justify-between pt-0.5">
+                <span className="text-[10.5px] text-white/35">
+                  Las peticiones salen solo desde Rust; la clave va al Llavero.
+                </span>
+                <button
+                  disabled={saving}
+                  onClick={() =>
+                    save(
+                      quality,
+                      lrclib,
+                      scrobble,
+                      musicReqUrl,
+                      musicReqApiKey ? musicReqApiKey : undefined
+                    )
+                  }
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-[#0B0B0F] transition hover:bg-white/90 disabled:opacity-50"
+                >
+                  {savedNotice ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      Guardado
+                    </>
+                  ) : (
+                    "Guardar"
+                  )}
+                </button>
+              </div>
+            </div>
+            {error && (
+              <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+                {error}
+              </div>
+            )}
           </div>
 
           {/* Cache */}

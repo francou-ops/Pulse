@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   ChevronLeft,
   Disc3,
+  Download,
   Heart,
   Home,
   ListMusic,
@@ -23,6 +24,7 @@ import { LyricsOverlay } from "./components/LyricsOverlay";
 import { Onboarding } from "./components/Onboarding";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueueDrawer } from "./components/QueueDrawer";
+import { RequestView } from "./components/RequestView";
 import { SettingsModal } from "./components/SettingsModal";
 import { SongRow } from "./components/SongRow";
 import type {
@@ -50,7 +52,8 @@ type ViewState =
   | { type: "artist"; id: string }
   | { type: "favorites" }
   | { type: "playlists" }
-  | { type: "playlist"; id: string };
+  | { type: "playlist"; id: string }
+  | { type: "request" };
 
 const INITIAL_PLAYBACK: PlaybackState = {
   currentSong: null,
@@ -206,6 +209,8 @@ export function App() {
         case "playlist":
           setPlaylistDetail(await api.getPlaylist(target.id));
           break;
+        case "request":
+          break;
       }
     } catch (err) {
       setViewError(typeof err === "string" ? err : String(err));
@@ -215,10 +220,24 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (connection?.connected) {
+    if (connection?.connected && view.type !== "request") {
       loadViewData(view);
     }
   }, [connection?.connected, view, loadViewData]);
+
+  const refreshLibraryAfterDownload = useCallback(async () => {
+    try {
+      await api.pingServer();
+      const [h, a] = await Promise.all([
+        api.getHome(),
+        api.getAlbums("alphabeticalByName", 150, 0),
+      ]);
+      setHome(h);
+      setAlbums(a);
+    } catch {
+      // Ignore transient network errors
+    }
+  }, []);
 
   async function handleSync() {
     setSyncing(true);
@@ -333,6 +352,7 @@ export function App() {
     { id: "artists", label: "Artistas", icon: Mic },
     { id: "favorites", label: "Favoritos", icon: Heart },
     { id: "playlists", label: "Playlists", icon: ListMusic },
+    { id: "request", label: "Pedir", icon: Download },
   ];
 
   return (
@@ -851,6 +871,12 @@ export function App() {
                     </div>
                   </div>
                 )}
+                {view.type === "request" && (
+                  <RequestView
+                    musicReqUrl={config?.musicReqUrl || "http://192.168.10.26:5056"}
+                    onJobCompleted={refreshLibraryAfterDownload}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -969,7 +995,7 @@ function AlbumCard({
         <CoverArt
           coverId={album.coverArt}
           alt={album.name}
-          size={360}
+          size={260}
           rounded="rounded-xl"
           className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
         />

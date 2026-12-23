@@ -447,11 +447,29 @@ impl AudioEngine {
                                     }
                                     AudioCommand::Seek(target) => {
                                         let clamped = if st.duration_secs > 0.0 {
-                                            target.clamp(0.0, st.duration_secs)
+                                            target.clamp(0.0, (st.duration_secs - 0.2).max(0.0))
                                         } else {
                                             target.max(0.0)
                                         };
-                                        if let Some((_, ref bytes)) = current_bytes {
+                                        let target_dur = Duration::from_secs_f64(clamped);
+
+                                        // 1) Try native live seek on the active sink first (instant, zero glitch)
+                                        let live_seek_ok = if let Some(s) = sink.as_ref() {
+                                            s.try_seek(target_dur).is_ok()
+                                        } else {
+                                            false
+                                        };
+
+                                        if live_seek_ok {
+                                            track_start_offset = clamped;
+                                            if st.is_playing {
+                                                track_play_instant = Some(Instant::now());
+                                            }
+                                            st.position_secs = clamped;
+                                            media.update_playback(st.is_playing, clamped);
+                                            emit_state(&app, &st);
+                                        } else if let Some((_, ref bytes)) = current_bytes {
+                                            // 2) Recreate decoder and seek with fallback to skip_duration
                                             let was_playing = st.is_playing;
                                             if let Some(s) = sink.as_ref() {
                                                 s.stop();
@@ -460,8 +478,11 @@ impl AudioEngine {
                                             if ensure_sink(&mut stream_pair, &mut sink, st.volume).is_ok() {
                                                 if let Some(s) = sink.as_ref() {
                                                     if let Ok(mut decoder) = Decoder::new(Cursor::new(SharedBytes(Arc::clone(bytes)))) {
-                                                        let _ = decoder.try_seek(Duration::from_secs_f64(clamped));
-                                                        s.append(decoder);
+                                                        if decoder.try_seek(target_dur).is_ok() {
+                                                            s.append(decoder);
+                                                        } else {
+                                                            s.append(decoder.skip_duration(target_dur));
+                                                        }
                                                         if was_playing {
                                                             s.play();
                                                             track_play_instant = Some(Instant::now());

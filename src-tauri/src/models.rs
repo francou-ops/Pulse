@@ -48,6 +48,8 @@ pub struct AppConfig {
     pub volume: f32,
     #[serde(default = "default_true")]
     pub scrobble_enabled: bool,
+    #[serde(default = "default_music_req_url")]
+    pub music_req_url: String,
 }
 
 fn default_true() -> bool {
@@ -56,6 +58,10 @@ fn default_true() -> bool {
 
 fn default_volume() -> f32 {
     0.8
+}
+
+pub fn default_music_req_url() -> String {
+    "http://192.168.10.26:5056".to_string()
 }
 
 impl Default for AppConfig {
@@ -67,6 +73,7 @@ impl Default for AppConfig {
             lrclib_enabled: true,
             volume: 0.8,
             scrobble_enabled: true,
+            music_req_url: default_music_req_url(),
         }
     }
 }
@@ -262,4 +269,57 @@ pub struct CacheStats {
     pub cover_count: usize,
     pub lyrics_count: usize,
     pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicReqSearchItem {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub item_type: String, // "track" | "album"
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    pub year: Option<u32>,
+    #[serde(default)]
+    pub duration_sec: u32,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicReqRequestBody {
+    #[serde(rename = "type")]
+    pub item_type: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: Option<u32>,
+    pub duration_sec: u32,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicReqRequestResponse {
+    pub job_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicReqJob {
+    pub job_id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover_url: Option<String>,
+    pub status: String, // "searching" | "downloading" | "tagging" | "done" | "error"
+    #[serde(default)]
+    pub progress: f32,
+    #[serde(default)]
+    pub speed_bytes_sec: u64,
+    pub error_msg: Option<String>,
+    #[serde(default)]
+    pub retry_count: u32,
 }

@@ -2,6 +2,25 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.2.0] - 2026-12-23
+
+### Nuevas funciones
+- **Nueva pestaña "Pedir" (estilo Seerr / Discover) integrada con `music-req`:**
+  - Búsqueda con *debounce* (300 ms) y filtro **Canciones / Álbumes**.
+  - Tarjetas con portada, título, artista, álbum, año, duración y botón **Descargar** (muestra el estado si ya está en cola o descargada para evitar duplicados).
+  - Panel **Descargas** en vivo con polling cada 2 s **solo mientras hay trabajos activos**, barra de progreso (`0–100%`), velocidad, estado (`Buscando → Descargando → Etiquetando + letra → Listo en Navidrome`), reintentos y botón cancelar/limpiar.
+  - Al pasar un trabajo a `done`, refresca automáticamente la biblioteca de Navidrome.
+  - Toda la red corre desde Rust (`src-tauri/src/music_req.rs`); las portadas remotas se proxean y cachean en disco manteniendo la CSP estricta.
+- **Ajustes `music-req`:** URL configurable (por defecto `http://192.168.10.26:5056`) y API key opcional guardada exclusivamente en el **Llavero nativo** (sin claves hardcodeadas de `slskd`).
+- **Volumen con la rueda del ratón:** desplaza la rueda sobre el control de volumen en la barra inferior para subir o bajar de forma suave.
+- **Calidad de audio confirmada siempre visible:** el badge (`FLAC 16b · 44.1kHz`, `MP3 320kbps`, etc.) ahora aparece junto al título de la canción sin ocultarse en ventanas de 1220 px.
+
+### Correcciones y rendimiento
+- **Seek / adelantar canción corregido:** ahora intenta `sink.try_seek` en vivo, luego `decoder.try_seek`, y si el formato no soporta seek nativo usa `decoder.skip_duration` para no volver jamás a `0:00`.
+- **Barra de progreso rediseñada:** reemplaza el input nativo con `opacity-0` por una barra interactiva con Pointer Events que se sincroniza fluidamente con la reproducción y permite hacer clic/arrastrar con precisión.
+- **Letras sin recorte:** añadido `origin-left` y padding horizontal al contenedor de letras para que la línea activa escalada nunca corte la primera letra (p. ej. la `F`).
+- **Menor consumo de RAM en WebKit:** caché de portadas en memoria reducido (`64 → 24`) y miniaturas optimizadas (`260 px` en grillas, `96 px` en la barra inferior) para reducir el uso de `Pulse Graphics and Media`.
+
 ## [v0.1.1] - 2026-12-23
 
 ### Mejoras

@@ -3,15 +3,18 @@ mod cache;
 mod config;
 mod media;
 mod models;
+mod music_req;
 mod subsonic;
 
 use audio::{AudioCommand, AudioEngine};
 use cache::DiskCache;
 use models::{
     Album, AlbumDetail, AppConfig, Artist, ArtistDetail, CacheStats, ConnectionStatus,
-    CoverArtPayload, HomeData, LyricsPayload, PlaybackState, Playlist, PlaylistDetail,
+    CoverArtPayload, HomeData, LyricsPayload, MusicReqJob, MusicReqRequestBody,
+    MusicReqRequestResponse, MusicReqSearchItem, PlaybackState, Playlist, PlaylistDetail,
     RepeatMode, SearchResults, Song, StarredData, StreamingQuality,
 };
+use music_req::MusicReqClient;
 use std::sync::{Arc, Mutex};
 use subsonic::SubsonicClient;
 use tauri::{Manager, State};
@@ -19,6 +22,7 @@ use tauri::{Manager, State};
 struct AppState {
     config: Mutex<AppConfig>,
     client: Mutex<Option<SubsonicClient>>,
+    music_req: MusicReqClient,
     cache: Arc<DiskCache>,
     audio: AudioEngine,
 }
@@ -170,12 +174,21 @@ fn update_settings(
     streaming_quality: StreamingQuality,
     lrclib_enabled: bool,
     scrobble_enabled: bool,
+    music_req_url: Option<String>,
+    music_req_api_key: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
     cfg.streaming_quality = streaming_quality.clone();
     cfg.lrclib_enabled = lrclib_enabled;
     cfg.scrobble_enabled = scrobble_enabled;
+    if let Some(raw_url) = music_req_url {
+        let normalized = config::normalize_server_url(&raw_url)?;
+        cfg.music_req_url = normalized.clone();
+        if let Some(api_key) = music_req_api_key {
+            config::store_music_req_api_key(&normalized, &api_key)?;
+        }
+    }
     config::save_config(&cfg)?;
     if let Ok(mut guard) = state.config.lock() {
         *guard = cfg.clone();
@@ -398,12 +411,76 @@ fn clear_queue(state: State<'_, AppState>) {
     state.audio.send(AudioCommand::ClearQueue);
 }
 
+#[tauri::command]
+async fn music_req_search(
+    query: String,
+    item_type: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<MusicReqSearchItem>, String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state.music_req.search(&base_url, &query, &item_type).await
+}
+
+#[tauri::command]
+async fn music_req_request(
+    body: MusicReqRequestBody,
+    state: State<'_, AppState>,
+) -> Result<MusicReqRequestResponse, String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state.music_req.request_download(&base_url, &body).await
+}
+
+#[tauri::command]
+async fn music_req_jobs(state: State<'_, AppState>) -> Result<Vec<MusicReqJob>, String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state.music_req.list_jobs(&base_url).await
+}
+
+#[tauri::command]
+async fn music_req_delete_job(
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state.music_req.delete_job(&base_url, &job_id).await
+}
+
+#[tauri::command]
+async fn fetch_remote_image(
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<CoverArtPayload, String> {
+    let cache_key = format!("remote_{url}");
+    if let Some(hit) = state.cache.get_cover(&cache_key) {
+        return Ok(hit);
+    }
+    let (bytes, mime) = state.music_req.fetch_image_bytes(&url).await?;
+    Ok(state.cache.put_cover(&cache_key, &bytes, &mime))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let cfg = config::load_config();
             let cache = Arc::new(DiskCache::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
+            let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let audio = AudioEngine::new(
                 app.handle().clone(),
                 cfg.volume,
@@ -412,6 +489,7 @@ pub fn run() {
             app.manage(AppState {
                 config: Mutex::new(cfg),
                 client: Mutex::new(None),
+                music_req,
                 cache,
                 audio,
             });
@@ -452,6 +530,11 @@ pub fn run() {
             remove_from_queue,
             move_queue_item,
             clear_queue,
+            music_req_search,
+            music_req_request,
+            music_req_jobs,
+            music_req_delete_job,
+            fetch_remote_image,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

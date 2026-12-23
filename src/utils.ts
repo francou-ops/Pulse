@@ -27,9 +27,10 @@ export function formatAudioBadge(
 ): { format: string; detail: string } | null {
   if (!song) return null;
   if (qualityLabel && qualityLabel !== "Original") {
+    const [fmt, br] = qualityLabel.split(" ");
     return {
-      format: qualityLabel.split(" ")[0].toUpperCase(),
-      detail: qualityLabel.split(" ")[1] ? `${qualityLabel.split(" ")[1]} kbps` : "",
+      format: fmt.toUpperCase(),
+      detail: br ? `${br}kbps` : "",
     };
   }
   const format = (song.suffix || "AUDIO").toUpperCase();
@@ -39,9 +40,9 @@ export function formatAudioBadge(
   }
   if (song.samplingRate && song.samplingRate > 0) {
     const khz = song.samplingRate / 1000;
-    parts.push(`${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`);
+    parts.push(`${Number.isInteger(khz) ? khz : khz.toFixed(1)}kHz`);
   } else if (song.bitRate && song.bitRate > 0) {
-    parts.push(`${song.bitRate} kbps`);
+    parts.push(`${song.bitRate}kbps`);
   }
   return { format, detail: parts.join(" · ") };
 }

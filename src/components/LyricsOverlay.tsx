@@ -142,7 +142,7 @@ export function LyricsOverlay({
         </div>
 
         {/* Right: Synced Lyrics */}
-        <div className="flex h-full flex-1 flex-col overflow-y-auto py-24 pr-4 scroll-smooth">
+        <div className="flex h-full flex-1 flex-col overflow-y-auto py-24 px-5 scroll-smooth">
           {!song ? (
             <div className="m-auto text-center text-white/40">
               <Mic2 className="mx-auto mb-3 h-10 w-10 opacity-40" />
@@ -163,9 +163,9 @@ export function LyricsOverlay({
                     key={`${line.timeMs}-${i}`}
                     ref={isActive ? activeLineRef : null}
                     onClick={() => onSeek(line.timeMs / 1000)}
-                    className={`block w-full text-left text-2xl md:text-3xl font-bold leading-snug tracking-tight transition-all duration-300 ${
+                    className={`block w-full origin-left text-left text-2xl md:text-3xl font-bold leading-snug tracking-tight transition-all duration-300 ${
                       isActive
-                        ? "scale-[1.01] text-white opacity-100"
+                        ? "scale-[1.02] text-white opacity-100"
                         : isPast
                           ? "text-white/35 hover:text-white/70"
                           : "text-white/25 hover:text-white/65"
