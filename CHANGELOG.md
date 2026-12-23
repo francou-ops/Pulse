@@ -2,6 +2,16 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.4] - 2026-12-23
+
+### Nuevas funciones
+- **Auto-actualizador nativo (`tauri-plugin-updater` + Minisign):** configurado apuntando a `latest.json` de GitHub Releases (`francou-ops/Pulse`). Incluye verificación silenciosa en segundo plano (aviso discreto en la barra superior si hay versión nueva) y botón **"Buscar actualizaciones"** en **Ajustes** con descarga e instalación directa.
+- **Repositorio listo para público:** eliminadas IPs privadas por defecto (ahora `http://localhost:4533` / `music-req` opcional), `.gitignore` reforzado, `README.md` actualizado y licencia `MIT` agregada.
+
+### Correcciones
+- **Audio `OGG 160` (reemplaza `Opus 160`):** `rodio` + `symphonia` 0.5 no incluye decodificador Opus, por lo que ahora usa `ogg` Vorbis 160 kbps (nativo en `symphonia-codec-vorbis`) sin errores de formato.
+- **Botones semáforo en macOS:** el sidebar colapsado ahora mide `78px` y el botón de expandir baja con `pt-10` para nunca chocar con los botones de ventana de macOS.
+
 ## [v0.3.3] - 2026-12-23
 
 ### Nuevas funciones

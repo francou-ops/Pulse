@@ -38,6 +38,8 @@ import { RequestView } from "./components/RequestView";
 import { SettingsModal } from "./components/SettingsModal";
 import { SongInfoModal } from "./components/SongInfoModal";
 import { SongRow } from "./components/SongRow";
+import type { Update } from "@tauri-apps/plugin-updater";
+import { checkForUpdateSafe } from "./updater";
 import type {
   Album,
   AlbumDetail,
@@ -121,6 +123,7 @@ export function App() {
   } | null>(null);
   const [infoSong, setInfoSong] = useState<Song | null>(null);
   const [deleteAlbum, setDeleteAlbum] = useState<Album | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -185,6 +188,16 @@ export function App() {
     return () => {
       if (unlisten) unlisten();
     };
+  }, []);
+
+  // Silent background update check 5s after startup
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      checkForUpdateSafe().then((upd) => {
+        if (upd) setAvailableUpdate(upd);
+      });
+    }, 5000);
+    return () => clearTimeout(timer);
   }, []);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Space play/pause)
@@ -845,11 +858,23 @@ export function App() {
                 </>
               )}
             </div>
-            {playback.error && (
-              <div className="max-w-md truncate rounded-full border border-red-500/25 bg-red-500/15 px-3 py-1 text-[11px] text-red-200 backdrop-blur-md">
-                {playback.error}
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              {availableUpdate && (
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(true)}
+                  className="flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-500/15 px-3 py-1 text-[11px] font-medium text-emerald-200 backdrop-blur-md transition hover:bg-emerald-500/25"
+                >
+                  <Download className="h-3 w-3" />
+                  Actualización {availableUpdate.version} disponible
+                </button>
+              )}
+              {playback.error && (
+                <div className="max-w-md truncate rounded-full border border-red-500/25 bg-red-500/15 px-3 py-1 text-[11px] text-red-200 backdrop-blur-md">
+                  {playback.error}
+                </div>
+              )}
+            </div>
           </header>
 
           {/* Scrollable View Body */}

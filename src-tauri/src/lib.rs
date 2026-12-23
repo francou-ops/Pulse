@@ -570,7 +570,13 @@ async fn fetch_remote_image(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    builder
         .setup(|app| {
             let cfg = config::load_config();
             let cache = Arc::new(DiskCache::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
