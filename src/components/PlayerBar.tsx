@@ -311,11 +311,9 @@ export function PlayerBar({
           >
             <div className="relative h-[4px] w-full overflow-hidden rounded-full bg-white/15 group-hover:h-[5px] transition-[height]">
               <div
-                className={`h-full rounded-full ${
-                  seeking ? "" : "transition-[width] duration-150 linear"
-                }`}
+                className="h-full w-full origin-left rounded-full will-change-transform"
                 style={{
-                  width: `${progressPct}%`,
+                  transform: `scaleX(${progressPct / 100})`,
                   backgroundColor: song
                     ? "rgb(var(--accent-rgb))"
                     : "rgba(255,255,255,0.4)",
@@ -324,10 +322,10 @@ export function PlayerBar({
             </div>
             {song && (
               <div
-                className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform ${
+                className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.55)] ${
                   seeking
                     ? "scale-110 opacity-100"
-                    : "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100"
+                    : "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100 transition-opacity"
                 }`}
                 style={{ left: `${progressPct}%` }}
               />
