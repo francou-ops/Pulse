@@ -1,6 +1,7 @@
 mod audio;
 mod cache;
 mod config;
+mod downloads;
 mod media;
 mod models;
 mod music_req;
@@ -8,6 +9,7 @@ mod subsonic;
 
 use audio::{AudioCommand, AudioEngine};
 use cache::DiskCache;
+use downloads::{DownloadStore, DownloadedTrack};
 use models::{
     Album, AlbumDetail, AppConfig, Artist, ArtistDetail, CacheStats, ConnectionStatus,
     CoverArtPayload, HomeData, LyricsPayload, MusicReqJob, MusicReqRequestBody,
@@ -24,6 +26,7 @@ struct AppState {
     client: Mutex<Option<SubsonicClient>>,
     music_req: MusicReqClient,
     cache: Arc<DiskCache>,
+    downloads: Arc<DownloadStore>,
     audio: AudioEngine,
 }
 
@@ -568,6 +571,40 @@ async fn fetch_remote_image(
     Ok(state.cache.put_cover(&cache_key, &bytes, &mime))
 }
 
+#[tauri::command]
+fn list_downloads(state: State<'_, AppState>) -> Vec<DownloadedTrack> {
+    state.downloads.list()
+}
+
+#[tauri::command]
+async fn download_song(
+    state: State<'_, AppState>,
+    song: Song,
+    quality: Option<StreamingQuality>,
+) -> Result<DownloadedTrack, String> {
+    let client = get_client(&state)?;
+    let chosen_quality = match quality {
+        Some(q) => q,
+        None => state
+            .config
+            .lock()
+            .map(|c| c.download_quality.clone())
+            .unwrap_or(StreamingQuality::Mp3_320),
+    };
+    let bytes = client.fetch_audio_bytes(&song.id, &chosen_quality).await?;
+    state.downloads.save_track(song, chosen_quality, &bytes)
+}
+
+#[tauri::command]
+fn delete_download(state: State<'_, AppState>, song_id: String) -> Result<(), String> {
+    state.downloads.delete(&song_id)
+}
+
+#[tauri::command]
+fn clear_downloads(state: State<'_, AppState>) -> Result<(), String> {
+    state.downloads.clear()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -580,6 +617,11 @@ pub fn run() {
         .setup(|app| {
             let cfg = config::load_config();
             let cache = Arc::new(DiskCache::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Pulse"));
+            let downloads = Arc::new(DownloadStore::new(data_dir));
             let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let audio = AudioEngine::new(
                 app.handle().clone(),
@@ -591,6 +633,7 @@ pub fn run() {
                 client: Mutex::new(None),
                 music_req,
                 cache,
+                downloads,
                 audio,
             });
             Ok(())
@@ -643,6 +686,10 @@ pub fn run() {
             music_req_library,
             music_req_delete_library,
             fetch_remote_image,
+            list_downloads,
+            download_song,
+            delete_download,
+            clear_downloads,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

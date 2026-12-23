@@ -51,10 +51,18 @@ pub struct AppConfig {
     pub scrobble_enabled: bool,
     #[serde(default = "default_music_req_url")]
     pub music_req_url: String,
+    #[serde(default = "default_download_quality")]
+    pub download_quality: StreamingQuality,
+    #[serde(default = "default_true")]
+    pub prefer_offline: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_download_quality() -> StreamingQuality {
+    StreamingQuality::Mp3_320
 }
 
 fn default_volume() -> f32 {
@@ -75,6 +83,8 @@ impl Default for AppConfig {
             volume: 0.8,
             scrobble_enabled: true,
             music_req_url: default_music_req_url(),
+            download_quality: default_download_quality(),
+            prefer_offline: true,
         }
     }
 }

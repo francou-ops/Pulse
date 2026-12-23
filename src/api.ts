@@ -182,4 +182,11 @@ export const api = {
     pendingCovers.set(key, promise);
     return promise;
   },
+
+  listDownloads: () => invoke<import("./types").DownloadedTrack[]>("list_downloads"),
+  downloadSong: (song: Song, quality?: StreamingQuality) =>
+    invoke<import("./types").DownloadedTrack>("download_song", { song, quality }),
+  deleteDownload: (songId: string) =>
+    invoke<void>("delete_download", { songId }),
+  clearDownloads: () => invoke<void>("clear_downloads"),
 };

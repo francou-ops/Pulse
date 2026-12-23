@@ -14,6 +14,16 @@ export interface AppConfig {
   volume: number;
   scrobbleEnabled: boolean;
   musicReqUrl: string;
+  downloadQuality?: StreamingQuality;
+  preferOffline?: boolean;
+}
+
+export interface DownloadedTrack {
+  song: Song;
+  quality: StreamingQuality;
+  qualityLabel: string;
+  sizeBytes: number;
+  downloadedAt: number;
 }
 
 export interface ConnectionStatus {
