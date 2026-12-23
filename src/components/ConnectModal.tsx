@@ -240,7 +240,6 @@ export function ConnectModal({
                           <button
                             type="button"
                             onClick={() => {
-                              send(d.deviceId, "pause");
                               onTransferHere(d);
                               onClose();
                             }}

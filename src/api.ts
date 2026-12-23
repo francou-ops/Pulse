@@ -84,9 +84,11 @@ export const api = {
     lrclibEnabled: boolean,
     scrobbleEnabled: boolean,
     musicReqUrl?: string,
-    musicReqApiKey?: string
+    musicReqApiKey?: string,
+    downloadQuality?: StreamingQuality,
+    preferOffline?: boolean
   ) =>
-    invoke<AppConfig>("update_settings", {
+    invoke<AppConfig>("update_settings", { downloadQuality, preferOffline,
       streamingQuality,
       lrclibEnabled,
       scrobbleEnabled,
@@ -122,8 +124,10 @@ export const api = {
     await invoke<void>("clear_cache");
   },
   getPlaybackState: () => invoke<PlaybackState>("get_playback_state"),
-  playQueue: (songs: Song[], startIndex: number) =>
-    invoke<void>("play_queue", { songs, startIndex }),
+  getSong: (id: string) => invoke<Song>("get_song", {id}),
+  setPlaying: (playing: boolean) => invoke<void>("set_playing", {playing}),
+  playQueue: (songs: Song[], startIndex: number, position?: number, original = false) =>
+    invoke<void>("play_queue", { songs, startIndex, position, original }),
   playQueueIndex: (index: number) =>
     invoke<void>("play_queue_index", { index }),
   enqueueSong: (song: Song) => invoke<void>("enqueue_song", { song }),

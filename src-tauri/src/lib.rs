@@ -19,7 +19,7 @@ use models::{
 use music_req::MusicReqClient;
 use std::sync::{Arc, Mutex};
 use subsonic::SubsonicClient;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 struct AppState {
     config: Mutex<AppConfig>,
@@ -91,6 +91,12 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
                 server_version: Some(ver),
                 error: None,
             })
+        }
+        Err(_) if !state.downloads.list().is_empty() => {
+            state.audio.send(AudioCommand::SetClient(Some(client.clone())));
+            *state.client.lock().map_err(|_| "Sesión bloqueada")? = Some(client);
+            Ok(ConnectionStatus { connected: true, server_url: Some(server_url), username: Some(username),
+                server_version: None, error: Some("Modo sin conexión".into()) })
         }
         Err(e) => Ok(ConnectionStatus {
             connected: false,
@@ -175,6 +181,8 @@ fn logout(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn update_settings(
     streaming_quality: StreamingQuality,
+    download_quality: Option<StreamingQuality>,
+    prefer_offline: Option<bool>,
     lrclib_enabled: bool,
     scrobble_enabled: bool,
     music_req_url: Option<String>,
@@ -182,6 +190,8 @@ fn update_settings(
     state: State<'_, AppState>,
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    if let Some(q) = download_quality { cfg.download_quality = q; }
+    if let Some(v) = prefer_offline { cfg.prefer_offline = v; }
     cfg.streaming_quality = streaming_quality.clone();
     cfg.lrclib_enabled = lrclib_enabled;
     cfg.scrobble_enabled = scrobble_enabled;
@@ -196,6 +206,7 @@ fn update_settings(
     if let Ok(mut guard) = state.config.lock() {
         *guard = cfg.clone();
     }
+    state.audio.send(AudioCommand::PreferOffline(cfg.prefer_offline));
     state.audio.send(AudioCommand::SetQuality(streaming_quality));
     state.audio.send(AudioCommand::SetScrobbleEnabled(scrobble_enabled));
     Ok(cfg)
@@ -365,10 +376,20 @@ fn get_playback_state(state: State<'_, AppState>) -> PlaybackState {
 }
 
 #[tauri::command]
-fn play_queue(songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
+async fn get_song(id: String, state: State<'_, AppState>) -> Result<Song, String> {
+    get_client(&state)?.get_song(&id).await
+}
+
+#[tauri::command]
+fn set_playing(playing: bool, state: State<'_, AppState>) {
+    state.audio.send(if playing { AudioCommand::Resume } else { AudioCommand::Pause });
+}
+
+#[tauri::command]
+fn play_queue(position: Option<f64>, original: Option<bool>, songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
     state
         .audio
-        .send(AudioCommand::PlayQueue { songs, start_index });
+        .send(AudioCommand::PlayQueue { songs, start_index, position, original: original.unwrap_or(false) });
 }
 
 #[tauri::command]
@@ -578,6 +599,7 @@ fn list_downloads(state: State<'_, AppState>) -> Vec<DownloadedTrack> {
 
 #[tauri::command]
 async fn download_song(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     song: Song,
     quality: Option<StreamingQuality>,
@@ -591,7 +613,9 @@ async fn download_song(
             .map(|c| c.download_quality.clone())
             .unwrap_or(StreamingQuality::Mp3_320),
     };
-    let bytes = client.fetch_audio_bytes(&song.id, &chosen_quality).await?;
+    let bytes = client.fetch_with_progress(&song.id, &chosen_quality, |received,total| {
+        let _ = app.emit("download-progress", (&song.id, received, total));
+    }).await?;
     state.downloads.save_track(song, chosen_quality, &bytes)
 }
 
@@ -693,6 +717,7 @@ pub fn run() {
             let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let audio = AudioEngine::new(
                 app.handle().clone(),
+                downloads.clone(), cfg.prefer_offline,
                 cfg.volume,
                 cfg.streaming_quality.clone(),
             );
@@ -729,7 +754,7 @@ pub fn run() {
             get_cache_stats,
             clear_cache,
             get_playback_state,
-            play_queue,
+            get_song, set_playing, play_queue,
             play_queue_index,
             enqueue_song,
             enqueue_songs,

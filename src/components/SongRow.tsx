@@ -4,6 +4,7 @@ import { formatDuration } from "../utils";
 import { CoverArt } from "./CoverArt";
 
 interface SongRowProps {
+  downloaded?: boolean;
   song: Song;
   index: number;
   isCurrent: boolean;
@@ -17,6 +18,7 @@ interface SongRowProps {
 }
 
 export function SongRow({
+  downloaded,
   song,
   index,
   isCurrent,
@@ -113,7 +115,7 @@ export function SongRow({
           }`}
           style={isCurrent ? { color: "rgb(var(--accent-rgb))" } : undefined}
         >
-          {song.title}
+          {downloaded && <span title="Descargada" className="text-emerald-400">✓ </span>}{song.title}
         </div>
         {showArtist && (
           <div className="truncate text-xs text-white/45">{song.artist}</div>

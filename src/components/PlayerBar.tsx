@@ -298,6 +298,9 @@ export function PlayerBar({
           </div>
         </button>
 
+        {onOpenConnect && <button aria-label="Pulse Connect" className="p-2 text-white/70" onClick={onOpenConnect}>
+          <MonitorSpeaker className="h-5 w-5"/>
+        </button>}
         <button
           type="button"
           onClick={onToggleLyrics}

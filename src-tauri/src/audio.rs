@@ -20,11 +20,12 @@ impl AsRef<[u8]> for SharedBytes {
 }
 
 pub enum AudioCommand {
+    PreferOffline(bool),
     SetClient(Option<SubsonicClient>),
     SetQuality(StreamingQuality),
     ReloadCurrentWithQuality(StreamingQuality),
     SetScrobbleEnabled(bool),
-    PlayQueue { songs: Vec<Song>, start_index: usize },
+    PlayQueue { songs: Vec<Song>, start_index: usize, position: Option<f64>, original: bool },
     PlayQueueIndex(usize),
     Enqueue(Song),
     EnqueueMany(Vec<Song>),
@@ -51,7 +52,7 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(app: AppHandle, initial_volume: f32, initial_quality: StreamingQuality) -> Self {
+    pub fn new(app: AppHandle, downloads: Arc<crate::downloads::DownloadStore>, prefer: bool, initial_volume: f32, initial_quality: StreamingQuality) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<AudioCommand>();
         let initial_state = PlaybackState {
             volume: initial_volume.clamp(0.0, 1.0),
@@ -90,6 +91,8 @@ impl AudioEngine {
 
                 let mut client: Option<SubsonicClient> = None;
                 let mut quality = initial_quality;
+                let prefer_offline = std::cell::Cell::new(prefer);
+                let force_server = std::cell::Cell::new(false);
                 let mut scrobble_enabled = true;
 
                 let mut current_bytes: Option<(String, Arc<Vec<u8>>)> = None;
@@ -252,8 +255,9 @@ impl AudioEngine {
                         let tx_res = fetch_tx.clone();
                         let song_id = song.id.clone();
                         let q = quality.clone();
+                        let local = (!force_server.get() && prefer_offline.get()).then(|| downloads.clone());
                         rt.spawn(async move {
-                            let res = c.fetch_audio_bytes(&song_id, &q).await.map(Arc::new);
+                            let res = load_audio(local, c, &song_id, &q).await.map(Arc::new);
                             let _ = tx_res.send((gen, song_id, res));
                         });
                     };
@@ -279,8 +283,9 @@ impl AudioEngine {
                         let q = quality.clone();
                         let (otx, orx) = tokio::sync::oneshot::channel();
                         *pending_prefetch = Some(orx);
+                        let local = prefer_offline.get().then(|| downloads.clone());
                         rt.spawn(async move {
-                            let res = c.fetch_audio_bytes(&sid, &q).await.map(|b| (sid, Arc::new(b)));
+                            let res = load_audio(local, c, &sid, &q).await.map(|b| (sid, Arc::new(b)));
                             let _ = otx.send(res);
                         });
                     };
@@ -294,6 +299,11 @@ impl AudioEngine {
                             Some(cmd) = rx.recv() => {
                                 let Ok(mut st) = state_thread.lock() else { continue; };
                                 match cmd {
+                                    AudioCommand::PreferOffline(value) => {
+                                        prefer_offline.set(value);
+                                        prefetched = None;
+                                        pending_prefetch = None;
+                                    }
                                     AudioCommand::SetClient(c) => {
                                         client = c;
                                     }
@@ -333,7 +343,7 @@ impl AudioEngine {
                                     AudioCommand::SetScrobbleEnabled(enabled) => {
                                         scrobble_enabled = enabled;
                                     }
-                                    AudioCommand::PlayQueue { songs, start_index } => {
+                                    AudioCommand::PlayQueue { songs, start_index, position, original } => {
                                         if songs.is_empty() {
                                             continue;
                                         }
@@ -341,13 +351,18 @@ impl AudioEngine {
                                         st.queue_index = start_index.min(st.queue.len() - 1);
                                         prefetched = None;
                                         pending_prefetch = None;
+                                        force_server.set(original);
+                                        let requested = if original { &StreamingQuality::Original } else { &quality };
                                         start_loading_current(
-                                            &mut st, &client, &quality, &mut load_generation,
+                                            &mut st, &client, requested, &mut load_generation,
                                             &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                             &mut current_bytes, &mut track_start_offset,
                                             &mut track_play_instant, &mut scrobbled_current,
                                             &mut media, scrobble_enabled, &app, &rt,
                                         );
+                                        force_server.set(false);
+                                        pending_quality_swap = position.filter(|v| v.is_finite() && *v > 0.0)
+                                            .map(|v| (load_generation, v, true, requested.display_label().to_string()));
                                     }
                                     AudioCommand::PlayQueueIndex(idx) => {
                                         if idx < st.queue.len() {
@@ -874,4 +889,21 @@ fn next_queue_index(st: &PlaybackState, manual: bool) -> Option<usize> {
     } else {
         None
     }
+}
+
+async fn load_audio(local: Option<Arc<crate::downloads::DownloadStore>>, client: SubsonicClient,
+    id: &str, quality: &StreamingQuality) -> Result<Vec<u8>, String> {
+    if let Some(store) = local {
+        let key = id.to_owned();
+        if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || {
+            let (bytes, _) = store.read_bytes(&key)?;
+            let bytes = Arc::new(bytes);
+            let decoder = Decoder::new(Cursor::new(SharedBytes(bytes.clone()))).ok()?;
+            drop(decoder);
+            Arc::try_unwrap(bytes).ok()
+        }).await {
+            return Ok(bytes);
+        }
+    }
+    client.fetch_audio_bytes(id, quality).await
 }
