@@ -56,7 +56,7 @@ jobs:
       - name: Initialize Tauri Android project & apply Pulse icon
         run: |
           npx tauri android init --ci
-          npx tauri icon src-tauri/icons/pulse.svg
+          npx tauri icon src-tauri/icons/icon.png
           python3 - <<'PY'
           import re
           import xml.etree.ElementTree as ET
@@ -110,13 +110,45 @@ jobs:
           fi
 
       - name: Build Android AAB & APK (aarch64)
-        env:
-          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.signed == 'true' && format('{0}/pulse-upload.jks', runner.temp) || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           npx tauri android build --target aarch64 --apk --aab
+
+      - name: Sign APK and AAB with upload keystore
+        if: steps.keystore.outputs.signed == 'true'
+        env:
+          KS_PATH: ${{ format('{0}/pulse-upload.jks', runner.temp) }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1)
+          ZIPALIGN=$(ls "$SDK"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -n1)
+
+          for APK in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk'); do
+            OUT="${APK/-unsigned.apk/-signed.apk}"
+            "$ZIPALIGN" -f 4 "$APK" "${APK}.aligned"
+            "$APKSIGNER" sign \
+              --ks "$KS_PATH" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "env:KS_PASS" \
+              --key-pass "env:KEY_PASS" \
+              --out "$OUT" \
+              "${APK}.aligned"
+            "$APKSIGNER" verify --verbose "$OUT"
+            rm -f "${APK}.aligned" "$APK"
+            echo "Signed and verified APK: $OUT"
+          done
+
+          for AAB in $(find src-tauri/gen/android/app/build/outputs/bundle -name '*.aab'); do
+            jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore "$KS_PATH" \
+              -storepass:env KS_PASS \
+              -keypass:env KEY_PASS \
+              "$AAB" "$KEY_ALIAS"
+            jarsigner -verify "$AAB" | tail -n 5
+            echo "Signed and verified AAB: $AAB"
+          done
 
       - name: Sign APK for direct installation (when no Play Store keystore secret)
         if: steps.keystore.outputs.signed != 'true'
