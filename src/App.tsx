@@ -22,11 +22,13 @@ import {
   Search,
   Settings,
   Shuffle,
+  Trash2,
 } from "lucide-react";
 import { api } from "./api";
 import { CommandSearch } from "./components/CommandSearch";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
+import { DeleteServerModal } from "./components/DeleteServerModal";
 import { LyricsOverlay } from "./components/LyricsOverlay";
 import { Onboarding } from "./components/Onboarding";
 import { PlayerBar } from "./components/PlayerBar";
@@ -116,6 +118,7 @@ export function App() {
     album?: Album;
   } | null>(null);
   const [infoSong, setInfoSong] = useState<Song | null>(null);
+  const [deleteAlbum, setDeleteAlbum] = useState<Album | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -558,6 +561,14 @@ export function App() {
           icon: <Copy className="h-3.5 w-3.5" />,
           onClick: () =>
             copyText(`${album.artist} - ${album.name}`, "Copiado al portapapeles"),
+        },
+        {
+          id: "delete-server-album",
+          label: "Borrar del servidor…",
+          icon: <Trash2 className="h-3.5 w-3.5 text-red-300" />,
+          danger: true,
+          dividerBefore: true,
+          onClick: () => setDeleteAlbum(album),
         },
       ];
     }
@@ -1286,6 +1297,21 @@ export function App() {
       {/* Song Audio Info Modal */}
       {infoSong && (
         <SongInfoModal song={infoSong} onClose={() => setInfoSong(null)} />
+      )}
+
+      {/* Delete from Server Modal (PIN-protected, never persisted) */}
+      {deleteAlbum && (
+        <DeleteServerModal
+          album={deleteAlbum}
+          onDeleted={(msg) => {
+            showToast(msg);
+            if (view.type === "album" && view.id === deleteAlbum.id) {
+              navigate({ type: "albums" });
+            }
+            refreshLibraryAfterDownload();
+          }}
+          onClose={() => setDeleteAlbum(null)}
+        />
       )}
 
       {/* Subtle Toast Feedback */}

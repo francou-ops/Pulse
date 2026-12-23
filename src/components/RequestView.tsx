@@ -10,10 +10,11 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import type { MusicReqJob, MusicReqSearchItem } from "../types";
-import { formatBytes, formatDuration } from "../utils";
+import { formatBytes, formatDuration, formatEta } from "../utils";
 
 interface RequestViewProps {
   musicReqUrl: string;
@@ -90,6 +91,14 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [requestingIds, setRequestingIds] = useState<Set<string>>(new Set());
 
+  // Album tracklist modal state
+  const [selectedAlbum, setSelectedAlbum] = useState<MusicReqSearchItem | null>(
+    null
+  );
+  const [albumTracks, setAlbumTracks] = useState<MusicReqSearchItem[]>([]);
+  const [loadingTracks, setLoadingTracks] = useState(false);
+  const [tracksError, setTracksError] = useState<string | null>(null);
+
   const prevDoneIdsRef = useRef<Set<string>>(new Set());
   const firstJobsFetchRef = useRef(true);
 
@@ -147,6 +156,16 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
     return () => clearInterval(timer);
   }, [hasActiveJobs, fetchJobs]);
 
+  // Close album modal with Escape
+  useEffect(() => {
+    if (!selectedAlbum) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedAlbum(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedAlbum]);
+
   // Debounced search against music-req backend
   useEffect(() => {
     const q = query.trim();
@@ -179,12 +198,31 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
     const map = new Map<string, MusicReqJob>();
     for (const job of jobs) {
       const k = itemKey(job.title, job.artist);
-      if (!map.has(k) || ACTIVE_STATUSES.has(job.status) || job.status === "done") {
+      if (
+        !map.has(k) ||
+        ACTIVE_STATUSES.has(job.status) ||
+        job.status === "done"
+      ) {
         map.set(k, job);
       }
     }
     return map;
   }, [jobs]);
+
+  async function openAlbumTracks(album: MusicReqSearchItem) {
+    setSelectedAlbum(album);
+    setAlbumTracks([]);
+    setTracksError(null);
+    setLoadingTracks(true);
+    try {
+      const tracks = await api.musicReqAlbumTracks(album.id);
+      setAlbumTracks(tracks);
+    } catch (err) {
+      setTracksError(typeof err === "string" ? err : String(err));
+    } finally {
+      setLoadingTracks(false);
+    }
+  }
 
   async function handleRequest(item: MusicReqSearchItem) {
     setRequestingIds((prev) => new Set(prev).add(item.id));
@@ -195,7 +233,7 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
         title: item.title,
         artist: item.artist,
         album: item.album,
-        year: item.year,
+        year: item.year ?? null,
         durationSec: item.durationSec,
         coverUrl: item.coverUrl,
       });
@@ -220,13 +258,61 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
     }
   }
 
+  function renderActionBadge(item: MusicReqSearchItem, fullLabel = false) {
+    const existingJob = jobByKey.get(itemKey(item.title, item.artist));
+    const isSubmitting = requestingIds.has(item.id);
+    const statusInfo = existingJob ? STATUS_META[existingJob.status] : null;
+
+    if (existingJob && existingJob.status !== "error") {
+      return (
+        <div
+          className={`shrink-0 flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium ${statusInfo?.color || "text-white/70"}`}
+        >
+          {existingJob.status === "done" ? (
+            <CheckCircle2 className="h-3.5 w-3.5" />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          )}
+          <span className="max-w-[110px] truncate tabular-nums">
+            {existingJob.status === "done"
+              ? "Descargada"
+              : existingJob.status === "downloading"
+                ? `${Math.round(existingJob.progress)}%`
+                : "En cola"}
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        disabled={isSubmitting}
+        onClick={(e) => {
+          e.stopPropagation();
+          handleRequest(item);
+        }}
+        className="shrink-0 flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-[#0B0B0F] transition hover:bg-white/90 active:scale-[0.98] disabled:opacity-50"
+      >
+        {isSubmitting ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Download className="h-3.5 w-3.5" />
+        )}
+        {fullLabel ? "Descargar álbum completo" : "Descargar"}
+      </button>
+    );
+  }
+
   return (
     <div className="space-y-8">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <div className="flex items-center gap-2 text-xs font-medium text-white/45 mb-1">
-            <Sparkles className="h-3.5 w-3.5" style={{ color: "rgb(var(--accent-rgb))" }} />
+            <Sparkles
+              className="h-3.5 w-3.5"
+              style={{ color: "rgb(var(--accent-rgb))" }}
+            />
             <span>Discover · music-req</span>
           </div>
           <h1 className="text-3xl font-bold tracking-tight text-white">Pedir</h1>
@@ -276,7 +362,7 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
           placeholder={
             filterType === "track"
               ? "Buscar canción para descargar (ej: Drake, Daft Punk, Kendrick)…"
-              : "Buscar álbum completo para descargar…"
+              : "Buscar álbum completo (clic en un álbum para ver pistas)…"
           }
           className="w-full rounded-2xl border border-white/[0.08] bg-[#14141B]/90 py-3.5 pl-11 pr-4 text-sm text-white placeholder:text-white/30 outline-none transition focus:border-white/25 focus:ring-2 focus:ring-white/10"
         />
@@ -305,13 +391,14 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {results.map((item) => {
-                const existingJob = jobByKey.get(itemKey(item.title, item.artist));
-                const isSubmitting = requestingIds.has(item.id);
-                const statusInfo = existingJob ? STATUS_META[existingJob.status] : null;
+                const isAlbum = filterType === "album" || item.type === "album";
                 return (
                   <div
                     key={item.id}
-                    className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#14141B]/80 p-3 transition hover:border-white/[0.12] hover:bg-[#191922]"
+                    onClick={() => isAlbum && openAlbumTracks(item)}
+                    className={`flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#14141B]/80 p-3 transition hover:border-white/[0.12] hover:bg-[#191922] ${
+                      isAlbum ? "cursor-pointer" : ""
+                    }`}
                   >
                     <div className="h-14 w-14 shrink-0 shadow-md">
                       <RemoteCover url={item.coverUrl} alt={item.title} />
@@ -325,43 +412,14 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
                       </div>
                       <div className="mt-0.5 truncate text-[11px] text-white/35 tabular-nums">
                         {item.album}
-                        {item.year ? ` · ${item.year}` : ""}
+                        {typeof item.year === "number" ? ` · ${item.year}` : ""}
                         {item.durationSec > 0
                           ? ` · ${formatDuration(item.durationSec)}`
                           : ""}
+                        {isAlbum ? " · Ver pistas" : ""}
                       </div>
                     </div>
-                    {existingJob && existingJob.status !== "error" ? (
-                      <div
-                        className={`shrink-0 flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium ${statusInfo?.color || "text-white/70"}`}
-                      >
-                        {existingJob.status === "done" ? (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        ) : (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        <span className="max-w-[96px] truncate">
-                          {existingJob.status === "done"
-                            ? "Descargada"
-                            : existingJob.status === "downloading"
-                              ? `${Math.round(existingJob.progress)}%`
-                              : "En cola"}
-                        </span>
-                      </div>
-                    ) : (
-                      <button
-                        disabled={isSubmitting}
-                        onClick={() => handleRequest(item)}
-                        className="shrink-0 flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-[#0B0B0F] transition hover:bg-white/90 active:scale-[0.98] disabled:opacity-50"
-                      >
-                        {isSubmitting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        Descargar
-                      </button>
-                    )}
+                    {renderActionBadge(item)}
                   </div>
                 );
               })}
@@ -416,6 +474,8 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
               };
               const isActive = ACTIVE_STATUSES.has(job.status);
               const pct = Math.min(100, Math.max(0, Math.round(job.progress || 0)));
+              const etaLabel =
+                job.status === "downloading" ? formatEta(job.etaSec) : null;
               return (
                 <div
                   key={job.jobId}
@@ -441,11 +501,16 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
                           {meta.label}
                           {job.status === "downloading" ? ` · ${pct}%` : ""}
                         </span>
-                        {job.speedBytesSec > 0 && job.status === "downloading" && (
-                          <span className="text-[11px] text-white/40 tabular-nums">
-                            {formatBytes(job.speedBytesSec)}/s
-                          </span>
-                        )}
+                        {job.status === "downloading" &&
+                          (job.speedBytesSec > 0 || etaLabel) && (
+                            <span className="text-[11px] text-white/45 tabular-nums">
+                              {job.speedBytesSec > 0
+                                ? `${formatBytes(job.speedBytesSec)}/s`
+                                : ""}
+                              {job.speedBytesSec > 0 && etaLabel ? " · " : ""}
+                              {etaLabel || ""}
+                            </span>
+                          )}
                         {job.retryCount > 0 && (
                           <span className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] text-white/50 tabular-nums">
                             reintento {job.retryCount}
@@ -486,6 +551,101 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
           </div>
         )}
       </section>
+
+      {/* Album Tracklist Modal */}
+      {selectedAlbum && (
+        <div
+          onClick={() => setSelectedAlbum(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[82vh] w-full max-w-[620px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14141B] shadow-2xl"
+          >
+            {/* Modal Header */}
+            <div className="flex items-start gap-4 border-b border-white/[0.06] p-5">
+              <div className="h-24 w-24 shrink-0 shadow-lg">
+                <RemoteCover
+                  url={selectedAlbum.coverUrl}
+                  alt={selectedAlbum.title}
+                />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="text-[10.5px] font-semibold uppercase tracking-widest text-white/40">
+                  Álbum
+                </div>
+                <h3 className="truncate text-xl font-bold text-white">
+                  {selectedAlbum.title}
+                </h3>
+                <p className="truncate text-xs text-white/55 tabular-nums">
+                  {selectedAlbum.artist}
+                  {typeof selectedAlbum.year === "number"
+                    ? ` · ${selectedAlbum.year}`
+                    : ""}
+                  {albumTracks.length > 0
+                    ? ` · ${albumTracks.length} pistas`
+                    : ""}
+                </p>
+                <div className="pt-2">
+                  {renderActionBadge({ ...selectedAlbum, type: "album" }, true)}
+                </div>
+              </div>
+              <button
+                onClick={() => setSelectedAlbum(null)}
+                className="rounded-lg p-1.5 text-white/45 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Tracks List */}
+            <div className="flex-1 overflow-y-auto p-3">
+              {loadingTracks ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-white/45">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Cargando pistas…
+                </div>
+              ) : tracksError ? (
+                <div className="m-2 flex items-center gap-2 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{tracksError}</span>
+                </div>
+              ) : albumTracks.length === 0 ? (
+                <div className="py-10 text-center text-xs text-white/40">
+                  No se encontraron pistas para este álbum.
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  {albumTracks.map((track, idx) => (
+                    <div
+                      key={track.id}
+                      className="flex items-center gap-3 rounded-xl px-3 py-2 transition hover:bg-white/[0.05]"
+                    >
+                      <span className="w-6 text-center text-xs tabular-nums text-white/35">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-white/95">
+                          {track.title}
+                        </div>
+                        <div className="truncate text-[11px] text-white/45">
+                          {track.artist}
+                        </div>
+                      </div>
+                      <span className="text-xs tabular-nums text-white/40 pr-1">
+                        {track.durationSec > 0
+                          ? formatDuration(track.durationSec)
+                          : "—"}
+                      </span>
+                      {renderActionBadge({ ...track, type: "track" })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

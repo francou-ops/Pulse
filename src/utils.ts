@@ -57,3 +57,17 @@ export function totalDurationLabel(songs: Song[]): string {
   }
   return `${mins} min`;
 }
+
+export function formatEta(seconds: number | null | undefined): string | null {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return null;
+  }
+  const s = Math.round(seconds);
+  if (s < 60) return `~${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem > 0 ? `~${m}m ${rem}s` : `~${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm > 0 ? `~${h}h ${rm}m` : `~${h}h`;
+}

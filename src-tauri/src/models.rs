@@ -320,7 +320,26 @@ pub struct MusicReqJob {
     pub progress: f32,
     #[serde(default)]
     pub speed_bytes_sec: u64,
+    #[serde(default)]
+    pub eta_sec: Option<u64>,
     pub error_msg: Option<String>,
     #[serde(default)]
     pub retry_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerLibraryItem {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub track_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerLibraryArtist {
+    pub artist: String,
+    #[serde(default)]
+    pub items: Vec<ServerLibraryItem>,
 }

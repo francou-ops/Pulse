@@ -2,6 +2,25 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.0] - 2026-12-23
+
+### Nuevas funciones
+- **ETA en vivo en la pestaña "Pedir" (`music-req`):** muestra el tiempo estimado restante (`etaSec`) junto a la velocidad mientras descarga (ej. `3.2 MB/s · ~12s` o `~2m 15s`). Compatibilidad segura con `year: Option<u32>` (`number | null`).
+- **Ver pistas de un álbum en "Pedir":** al hacer clic en un álbum en la pestaña **Pedir**, se abre un modal con su *tracklist* (`GET /api/album/:id/tracks`), botón **"Descargar álbum completo"** y botón **"Descargar"** individual por pista.
+- **Borrar del servidor con PIN:** desde el menú de álbumes (`...` / clic derecho → **Borrar del servidor…**), consulta `GET /api/library`, permite elegir la carpeta exacta y envía `DELETE /api/library` con `{ pin, path }`. El PIN **nunca** se guarda en disco ni en el Llavero. Maneja `403` (*"PIN incorrecto"*) y refresca Navidrome al borrar.
+- **Menús contextuales (`...` y clic derecho) estilo Spotify:**
+  - En **canciones** (manteniendo los botones rápidos de Cola y ❤️ en *hover*): *Reproducir ahora, Reproducir siguiente, Añadir a la cola, Añadir a playlist… (existente o nueva), Favoritos, Ir al álbum, Ir al artista, Ver letras, Copiar Artista - Título* e **Info de audio**.
+  - En **álbumes**: *Reproducir álbum, Aleatorio, Reproducir siguiente, Añadir álbum a la cola, Añadir álbum a playlist…, Favoritos, Ir al artista, Copiar Artista - Álbum* y *Borrar del servidor…*.
+- **Selector rápido de calidad en el badge `FLAC`:** clic en el badge de la barra inferior para abrir un popover estilo Apple Music con las 4 calidades y el toggle **"Aplicar ahora"** (descarga en segundo plano y hace *swap* en el mismo segundo exacto).
+- **Navegación desde la barra inferior:** clic en portada/título → **álbum**, clic en artista → **artista**.
+
+### Correcciones y mejoras
+- **Opus 160 en Ajustes:** corregido el alias serde (`opus_160`) en Rust para que se guarde sin error.
+- **Barra de progreso sin retraso ni teletransporte:** relleno GPU `scaleX` + `origin-left`, `translate3d` en el círculo blanco y *lock* temporal de seek (`pendingSeekRef`) para eliminar el *snap-back*.
+- **Color del badge `FLAC` fijo a la canción actual:** explorar álbumes de otros colores ya no cambia el color de acento de lo que está sonando.
+- **Navidrome Now Playing:** `scrobble.view` ahora envía `time=<epoch_ms>` al iniciar, reanudar y cada 25 s como *heartbeat* para que aparezca **`admin (Pulse)`** como reproductor activo.
+- **Badge de calidad honesto + nota en Ajustes:** el badge refleja siempre la calidad real de la pista que está sonando.
+
 ## [v0.2.0] - 2026-12-23
 
 ### Nuevas funciones

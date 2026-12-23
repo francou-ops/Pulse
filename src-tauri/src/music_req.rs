@@ -1,6 +1,7 @@
 use crate::config;
 use crate::models::{
     MusicReqJob, MusicReqRequestBody, MusicReqRequestResponse, MusicReqSearchItem,
+    ServerLibraryArtist,
 };
 use reqwest::{Client, RequestBuilder};
 use std::time::Duration;
@@ -128,6 +129,84 @@ impl MusicReqClient {
                 "No se pudo cancelar/limpiar el trabajo (HTTP {})",
                 resp.status()
             ));
+        }
+        Ok(())
+    }
+
+    pub async fn album_tracks(
+        &self,
+        raw_base_url: &str,
+        album_id: &str,
+    ) -> Result<Vec<MusicReqSearchItem>, String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/album/{album_id}/tracks");
+        let req = self.http.get(&url);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("music-req respondió HTTP {}", resp.status()));
+        }
+
+        resp.json::<Vec<MusicReqSearchItem>>()
+            .await
+            .map_err(|e| format!("Respuesta inválida de music-req /api/album/tracks: {e}"))
+    }
+
+    pub async fn list_library(
+        &self,
+        raw_base_url: &str,
+    ) -> Result<Vec<ServerLibraryArtist>, String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/library");
+        let req = self.http.get(&url);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("music-req respondió HTTP {}", resp.status()));
+        }
+
+        resp.json::<Vec<ServerLibraryArtist>>()
+            .await
+            .map_err(|e| format!("Respuesta inválida de music-req /api/library: {e}"))
+    }
+
+    pub async fn delete_library_item(
+        &self,
+        raw_base_url: &str,
+        pin: &str,
+        path: &str,
+    ) -> Result<(), String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/library");
+        let payload = serde_json::json!({
+            "pin": pin,
+            "path": path,
+        });
+        let req = self.http.delete(&url).json(&payload);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+
+        let status = resp.status();
+        if status.as_u16() == 403 {
+            return Err("PIN incorrecto".to_string());
+        }
+        if !status.is_success() {
+            let detail = resp.text().await.unwrap_or_default();
+            if detail.trim().is_empty() {
+                return Err(format!("Error borrando del servidor (HTTP {status})"));
+            }
+            return Err(format!("Error borrando del servidor (HTTP {status}): {detail}"));
         }
         Ok(())
     }

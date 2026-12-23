@@ -12,7 +12,7 @@ use models::{
     Album, AlbumDetail, AppConfig, Artist, ArtistDetail, CacheStats, ConnectionStatus,
     CoverArtPayload, HomeData, LyricsPayload, MusicReqJob, MusicReqRequestBody,
     MusicReqRequestResponse, MusicReqSearchItem, PlaybackState, Playlist, PlaylistDetail,
-    RepeatMode, SearchResults, Song, StarredData, StreamingQuality,
+    RepeatMode, SearchResults, ServerLibraryArtist, Song, StarredData, StreamingQuality,
 };
 use music_req::MusicReqClient;
 use std::sync::{Arc, Mutex};
@@ -514,6 +514,48 @@ async fn music_req_delete_job(
 }
 
 #[tauri::command]
+async fn music_req_album_tracks(
+    album_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<MusicReqSearchItem>, String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state.music_req.album_tracks(&base_url, &album_id).await
+}
+
+#[tauri::command]
+async fn music_req_library(
+    state: State<'_, AppState>,
+) -> Result<Vec<ServerLibraryArtist>, String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state.music_req.list_library(&base_url).await
+}
+
+#[tauri::command]
+async fn music_req_delete_library(
+    pin: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let base_url = state
+        .config
+        .lock()
+        .map(|c| c.music_req_url.clone())
+        .unwrap_or_else(|_| models::default_music_req_url());
+    state
+        .music_req
+        .delete_library_item(&base_url, &pin, &path)
+        .await
+}
+
+#[tauri::command]
 async fn fetch_remote_image(
     url: String,
     state: State<'_, AppState>,
@@ -591,6 +633,9 @@ pub fn run() {
             music_req_request,
             music_req_jobs,
             music_req_delete_job,
+            music_req_album_tracks,
+            music_req_library,
+            music_req_delete_library,
             fetch_remote_image,
         ])
         .run(tauri::generate_context!())

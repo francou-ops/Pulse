@@ -178,6 +178,18 @@ export interface MusicReqJob {
   status: "searching" | "downloading" | "tagging" | "done" | "error";
   progress: number;
   speedBytesSec: number;
+  etaSec: number | null;
   errorMsg: string | null;
   retryCount: number;
+}
+
+export interface ServerLibraryItem {
+  name: string;
+  path: string;
+  trackCount: number;
+}
+
+export interface ServerLibraryArtist {
+  artist: string;
+  items: ServerLibraryItem[];
 }

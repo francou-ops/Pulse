@@ -19,6 +19,7 @@ import type {
   PlaylistDetail,
   RepeatMode,
   SearchResults,
+  ServerLibraryArtist,
   Song,
   StarredData,
   StreamingQuality,
@@ -151,6 +152,11 @@ export const api = {
   musicReqJobs: () => invoke<MusicReqJob[]>("music_req_jobs"),
   musicReqDeleteJob: (jobId: string) =>
     invoke<void>("music_req_delete_job", { jobId }),
+  musicReqAlbumTracks: (albumId: string) =>
+    invoke<MusicReqSearchItem[]>("music_req_album_tracks", { albumId }),
+  musicReqLibrary: () => invoke<ServerLibraryArtist[]>("music_req_library"),
+  musicReqDeleteLibrary: (pin: string, path: string) =>
+    invoke<void>("music_req_delete_library", { pin, path }),
   fetchRemoteImage: async (url: string): Promise<CoverArtPayload> => {
     const key = `remote_${url}`;
     const hit = memoryCoverCache.get(key);
