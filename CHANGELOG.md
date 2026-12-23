@@ -2,7 +2,9 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
-## [v0.3.23] - En pruebas
+## [v0.3.23]
+
+- Pulse recupera la canción, la cola y la posición en pausa al volver a abrirlo.
 
 - Filtro por género en Álbumes, controles adaptables y nueva navegación para móvil y escritorio.
 - Descargas por cuenta, cola con velocidad y tiempo estimado cuando el servidor indica el tamaño, preferencias persistentes y reproducción local con precarga.

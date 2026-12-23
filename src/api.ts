@@ -129,8 +129,8 @@ export const api = {
   getPlaybackState: () => invoke<PlaybackState>("get_playback_state"),
   getSong: (id: string) => invoke<Song>("get_song", {id}),
   setPlaying: (playing: boolean) => invoke<void>("set_playing", {playing}),
-  playQueue: (songs: Song[], startIndex: number, position?: number, original = false) =>
-    invoke<void>("play_queue", { songs, startIndex, position, original }),
+  playQueue: (songs: Song[], startIndex: number, position?: number, original = false, paused = false) =>
+    invoke<void>("play_queue", { songs, startIndex, position, original, paused }),
   playQueueIndex: (index: number) =>
     invoke<void>("play_queue_index", { index }),
   enqueueSong: (song: Song) => invoke<void>("enqueue_song", { song }),

@@ -31,7 +31,7 @@ pub enum AudioCommand {
     SetQuality(StreamingQuality),
     ReloadCurrentWithQuality(StreamingQuality),
     SetScrobbleEnabled(bool),
-    PlayQueue { songs: Vec<Song>, start_index: usize, position: Option<f64>, original: bool },
+    PlayQueue { songs: Vec<Song>, start_index: usize, position: Option<f64>, original: bool, paused: bool },
     PlayQueueIndex(usize),
     Enqueue(Song),
     EnqueueMany(Vec<Song>),
@@ -367,7 +367,7 @@ impl AudioEngine {
                                     AudioCommand::SetScrobbleEnabled(enabled) => {
                                         scrobble_enabled = enabled;
                                     }
-                                    AudioCommand::PlayQueue { songs, start_index, position, original } => {
+                                    AudioCommand::PlayQueue { songs, start_index, position, original, paused } => {
                                         if songs.is_empty() {
                                             continue;
                                         }
@@ -385,8 +385,9 @@ impl AudioEngine {
                                             &mut media, scrobble_enabled, &app, &rt,
                                         );
                                         force_server.set(false);
-                                        pending_quality_swap = position.filter(|v| v.is_finite() && *v > 0.0)
-                                            .map(|v| (load_generation, v, true));
+                                        pending_quality_swap = position.filter(|v| v.is_finite() && *v >= 0.0)
+                                            .or_else(|| paused.then_some(0.0))
+                                            .map(|v| (load_generation, v, !paused));
                                     }
                                     AudioCommand::PlayQueueIndex(idx) => {
                                         if idx < st.queue.len() {
@@ -738,6 +739,7 @@ impl AudioEngine {
                                                         } else {
                                                             target_pos.max(0.0)
                                                         };
+                                                        if !was_playing { s.pause(); }
                                                         let target_dur = Duration::from_secs_f64(clamped);
                                                         if decoder.try_seek(target_dur).is_ok() {
                                                             s.append(decoder);

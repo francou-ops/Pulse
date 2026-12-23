@@ -73,6 +73,10 @@ type ViewState =
   | { type: "request"; query?: string }
   | { type: "downloads" };
 
+function playbackStorageKey(status: ConnectionStatus) {
+  return "pulse.playback." + JSON.stringify([status.serverUrl, status.username]);
+}
+
 const INITIAL_PLAYBACK: PlaybackState = {
   currentSong: null,
   queue: [],
@@ -176,37 +180,91 @@ export function App() {
     document.documentElement.style.setProperty("--accent-rgb", rgb);
   }, []);
 
-  // Boot: restore session from keyring & subscribe to playback events
+  const resumeKey = useRef<string | null>(null);
+
+  // Keep playback history local to the device and scoped to the Navidrome account.
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
+    let pending: PlaybackState | undefined;
+    let lastSaved = "";
+    function save() {
+      const key = resumeKey.current;
+      if (!key || !pending || pending.isLoading || pending.error) return;
+      const { currentSong, queue, queueIndex, positionSecs } = pending;
+      try {
+        if (!currentSong) {
+          localStorage.removeItem(key);
+          lastSaved = "";
+          return;
+        }
+        const position = Math.floor(positionSecs * 10) / 10;
+        const value = JSON.stringify({ queue, queueIndex, position });
+        if (value !== lastSaved) {
+          localStorage.setItem(key, value);
+          lastSaved = value;
+        }
+      } catch {
+        // The player still works if device storage is unavailable.
+      }
+    }
+    const timer = window.setInterval(save, 1000);
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", save);
     (async () => {
       try {
-        const [cfg, status, pb] = await Promise.all([
-          api.getConfig(),
-          api.restoreSession(),
-          api.getPlaybackState(),
-        ]);
+        const [cfg, status] = await Promise.all([api.getConfig(), api.restoreSession()]);
+        if (disposed) return;
         setConfig(cfg);
         setConnection(status);
-        if (status.connected && status.error) setView({type:"downloads"});
-        setPlayback(pb);
-      } catch (e) {
-        setConnection({
+        if (status.connected && status.error) setView({ type: "downloads" });
+        if (status.connected) resumeKey.current = playbackStorageKey(status);
+        unlisten = await listen<PlaybackState>("pulse://playback", ({ payload }) => {
+          const previous = pending;
+          pending = payload;
+          setPlayback(payload);
+          if (!previous || previous.currentSong?.id !== payload.currentSong?.id ||
+              previous.isPlaying !== payload.isPlaying || previous.isLoading !== payload.isLoading ||
+              Math.abs(previous.positionSecs - payload.positionSecs) > 1) save();
+        });
+        if (disposed) { unlisten(); return; }
+        const playback = await api.getPlaybackState();
+        if (disposed) return;
+        if (!pending) setPlayback(playback);
+        const key = resumeKey.current;
+        if (key && !playback.currentSong && !pending?.currentSong) {
+          try {
+            const raw = localStorage.getItem(key);
+            if (raw) {
+              const { queue, queueIndex, position } = JSON.parse(raw);
+              if (Array.isArray(queue) && Number.isInteger(queueIndex) &&
+                  queue[queueIndex]?.id && Number.isFinite(position) && position >= 0) {
+                await api.playQueue(queue, queueIndex, position, false, true);
+              }
+            }
+          } catch {
+            // An unreadable snapshot should never block startup.
+          }
+        }
+      } catch (error) {
+        if (!disposed) setConnection({
           connected: false,
           serverUrl: null,
           username: null,
           serverVersion: null,
-          error: String(e),
+          error: String(error),
         });
       } finally {
-        setBooting(false);
+        if (!disposed) setBooting(false);
       }
-      unlisten = await listen<PlaybackState>("pulse://playback", (event) => {
-        setPlayback(event.payload);
-      });
     })();
     return () => {
-      if (unlisten) unlisten();
+      disposed = true;
+      save();
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", save);
+      unlisten?.();
     };
   }, []);
 
@@ -819,6 +877,7 @@ export function App() {
 
   async function handleLogout() {
     sessionId.current++;
+    resumeKey.current = null;
     await api.logout();
     clearMemoryCoverCache();
     setProgress("");
@@ -863,6 +922,7 @@ export function App() {
         initialUsername={config?.username}
         initialError={connection?.error}
         onConnected={async (status) => {
+          resumeKey.current = playbackStorageKey(status);
           setConnection(status);
           setConfig(await api.getConfig());
           setView({ type: "home" });

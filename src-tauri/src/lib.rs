@@ -393,10 +393,10 @@ fn set_playing(playing: bool, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn play_queue(position: Option<f64>, original: Option<bool>, songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
+fn play_queue(paused: Option<bool>, position: Option<f64>, original: Option<bool>, songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
     state
         .audio
-        .send(AudioCommand::PlayQueue { songs, start_index, position, original: original.unwrap_or(false) });
+        .send(AudioCommand::PlayQueue { songs, start_index, position, original: original.unwrap_or(false), paused: paused.unwrap_or(false) });
 }
 
 #[tauri::command]
