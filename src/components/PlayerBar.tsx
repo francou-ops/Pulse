@@ -73,7 +73,7 @@ export function PlayerBar({
   onOpenAlbum,
   onOpenArtist,
   onOpenMobileNowPlaying,
-  onOpenConnect,
+  onOpenConnect: _onOpenConnect,
 }: PlayerBarProps) {
   const song = playback.currentSong;
   const barRef = useRef<HTMLDivElement | null>(null);

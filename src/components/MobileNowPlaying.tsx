@@ -66,9 +66,9 @@ export function MobileNowPlaying({
   const pct = duration > 0 ? Math.min(100, Math.max(0, (playback.positionSecs / duration) * 100)) : 0;
 
   const nextRepeat: RepeatMode =
-    playback.repeatMode === "off"
+    playback.repeat === "off"
       ? "all"
-      : playback.repeatMode === "all"
+      : playback.repeat === "all"
       ? "one"
       : "off";
 
@@ -225,14 +225,14 @@ export function MobileNowPlaying({
         <button
           type="button"
           onClick={() => onCycleRepeat(nextRepeat)}
-          className={`p-2 transition ${playback.repeatMode !== "off" ? "text-white" : "text-white/45"}`}
+          className={`p-2 transition ${playback.repeat !== "off" ? "text-white" : "text-white/45"}`}
           style={
-            playback.repeatMode !== "off"
+            playback.repeat !== "off"
               ? { color: "rgb(var(--accent-rgb))" }
               : undefined
           }
         >
-          {playback.repeatMode === "one" ? (
+          {playback.repeat === "one" ? (
             <Repeat1 className="h-5 w-5" />
           ) : (
             <Repeat className="h-5 w-5" />
