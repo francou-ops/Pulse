@@ -1,6 +1,11 @@
 package cl.pulse.app
 
 import android.app.*
+import android.webkit.WebView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -36,25 +41,65 @@ private object Player {
     }
 }
 
-@TauriPlugin
+@TauriPlugin(permissions = [
+    Permission(alias = "nearby", strings = ["android.permission.NEARBY_WIFI_DEVICES"]),
+    Permission(alias = "localNetwork", strings = ["android.permission.ACCESS_LOCAL_NETWORK"])
+])
 class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
+    override fun load(webView: WebView) {
+        host.runOnUiThread {
+            val activity = host as? ComponentActivity ?: return@runOnUiThread
+            activity.onBackPressedDispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    webView.evaluateJavascript("window.dispatchEvent(new Event('pulse-android-back'))", null)
+                }
+            })
+        }
+    }
+
+    private fun networkPermission(): Pair<String, String>? = when {
+        Build.VERSION.SDK_INT >= 37 && host.applicationInfo.targetSdkVersion >= 37 ->
+            "localNetwork" to "android.permission.ACCESS_LOCAL_NETWORK"
+        Build.VERSION.SDK_INT >= 33 ->
+            "nearby" to "android.permission.NEARBY_WIFI_DEVICES"
+        else -> null
+    }
+
     @Command
     fun prepareDiscovery(call: Invoke) {
         host.runOnUiThread {
-            val permission = "android.permission.ACCESS_LOCAL_NETWORK"
-            if (Build.VERSION.SDK_INT >= 37 && host.applicationInfo.targetSdkVersion >= 37 &&
-                host.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                host.requestPermissions(arrayOf(permission), 715)
-                call.reject("Permite el acceso a la red local y vuelve a buscar")
-                return@runOnUiThread
+            val permission = networkPermission()
+            if (permission != null &&
+                host.checkSelfPermission(permission.second) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissionForAlias(permission.first, call, "discoveryPermissionResult")
+            } else {
+                beginDiscovery(call)
             }
+        }
+    }
+
+    @PermissionCallback
+    fun discoveryPermissionResult(call: Invoke) {
+        val permission = networkPermission()
+        if (permission != null &&
+            host.checkSelfPermission(permission.second) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            call.reject("Pulse necesita permiso de dispositivos cercanos o red local para buscar televisores. Puedes volver a intentarlo desde Salida de audio.")
+            return
+        }
+        beginDiscovery(call)
+    }
+
+    private fun beginDiscovery(call: Invoke) {
+        try {
             val wifi = host.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
             val lock = wifi?.createMulticastLock("pulse:discovery")
             lock?.acquire()
             android.os.Handler(host.mainLooper).postDelayed({
                 if (lock?.isHeld == true) lock.release()
-            }, 6000)
+            }, 12000)
             call.resolve(JSObject())
+        } catch (error: SecurityException) {
+            call.reject("Android bloqueó la búsqueda en la red local.")
         }
     }
 

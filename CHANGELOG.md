@@ -2,6 +2,11 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.26]
+
+- Android solicita permiso de red al buscar televisores y usa Atrás para cerrar paneles y volver por el historial.
+- DLNA envía metadatos compatibles y muestra los códigos de error del televisor. Si Cast falla y la misma TV anuncia DLNA, Pulse intenta esa salida.
+
 ## [v0.3.25]
 
 - Pulse Connect permite elegir la salida, transferir la canción y su posición y controlar otro equipo desde el selector.
