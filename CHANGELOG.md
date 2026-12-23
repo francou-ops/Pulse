@@ -2,6 +2,11 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.3] - 2026-12-23
+
+### Nuevas funciones
+- **Navegación Atrás / Adelante (macOS + Linux):** soporte para botones laterales del mouse (`button 3` / `button 4`), atajos de teclado (`Cmd+[` / `Cmd+]` en macOS y `Alt+←` / `Alt+→` en Linux/macOS), historial `forwardHistory` completo y botón de flecha adelante en la barra superior.
+
 ## [v0.3.2] - 2026-12-23
 
 ### Correcciones
