@@ -700,13 +700,17 @@ export function App() {
         {/* Sidebar (desktop) */}
         <aside
           className={`${
-            sidebarOpen ? "w-[224px]" : "w-[68px]"
+            sidebarOpen ? "w-[224px]" : "w-[78px]"
           } hidden md:flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0F0F15]/90 backdrop-blur-2xl transition-[width] duration-200 select-none`}
         >
           {/* macOS traffic lights clearance & drag strip */}
           <div
             data-tauri-drag-region
-            className="flex h-11 shrink-0 items-center justify-end px-3 pt-2"
+            className={`flex shrink-0 items-center px-3 ${
+              sidebarOpen
+                ? "h-11 justify-end pt-2"
+                : "justify-center pt-10 pb-2"
+            }`}
           >
             <button
               onClick={() => setSidebarOpen((p) => !p)}
