@@ -339,9 +339,22 @@ impl SubsonicClient {
 
     pub async fn scrobble(&self, song_id: &str, submission: bool) -> Result<(), String> {
         let sub = if submission { "true" } else { "false" };
-        let _ = self
-            .get_json("scrobble.view", &[("id", song_id), ("submission", sub)])
-            .await?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().to_string())
+            .unwrap_or_default();
+        if now_ms.is_empty() {
+            let _ = self
+                .get_json("scrobble.view", &[("id", song_id), ("submission", sub)])
+                .await?;
+        } else {
+            let _ = self
+                .get_json(
+                    "scrobble.view",
+                    &[("id", song_id), ("submission", sub), ("time", &now_ms)],
+                )
+                .await?;
+        }
         Ok(())
     }
 

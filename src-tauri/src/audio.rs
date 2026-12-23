@@ -100,6 +100,7 @@ impl AudioEngine {
                 let mut scrobbled_current = false;
                 let mut last_emit = Instant::now();
                 let mut last_media_push = Instant::now();
+                let mut last_now_playing = Instant::now();
 
                 // Channel for async audio fetch results
                 let (fetch_tx, mut fetch_rx) =
@@ -380,6 +381,15 @@ impl AudioEngine {
                                                 track_play_instant = Some(Instant::now());
                                                 st.is_playing = true;
                                                 media.update_playback(true, st.position_secs);
+                                                if scrobble_enabled {
+                                                    if let (Some(c), Some(ref song)) = (client.clone(), &st.current_song) {
+                                                        let sid = song.id.clone();
+                                                        last_now_playing = Instant::now();
+                                                        rt.spawn(async move {
+                                                            let _ = c.scrobble(&sid, false).await;
+                                                        });
+                                                    }
+                                                }
                                                 emit_state(&app, &st);
                                             } else if !st.queue.is_empty() {
                                                 start_loading_current(
@@ -412,6 +422,15 @@ impl AudioEngine {
                                                 track_play_instant = Some(Instant::now());
                                                 st.is_playing = true;
                                                 media.update_playback(true, st.position_secs);
+                                                if scrobble_enabled {
+                                                    if let (Some(c), Some(ref song)) = (client.clone(), &st.current_song) {
+                                                        let sid = song.id.clone();
+                                                        last_now_playing = Instant::now();
+                                                        rt.spawn(async move {
+                                                            let _ = c.scrobble(&sid, false).await;
+                                                        });
+                                                    }
+                                                }
                                                 emit_state(&app, &st);
                                             }
                                         }
@@ -680,6 +699,17 @@ impl AudioEngine {
 
                                 let pos = current_position(&st, track_start_offset, track_play_instant);
                                 st.position_secs = pos;
+
+                                // Keep Navidrome Now Playing updated every 25s while playing
+                                if scrobble_enabled && last_now_playing.elapsed() >= Duration::from_secs(25) {
+                                    last_now_playing = Instant::now();
+                                    if let (Some(c), Some(ref song)) = (client.clone(), &st.current_song) {
+                                        let sid = song.id.clone();
+                                        rt.spawn(async move {
+                                            let _ = c.scrobble(&sid, false).await;
+                                        });
+                                    }
+                                }
 
                                 // Scrobble at 50% or 240s
                                 if scrobble_enabled && !scrobbled_current {
