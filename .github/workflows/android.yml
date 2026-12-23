@@ -37,7 +37,13 @@ jobs:
             echo "sdkmanager not found under $SDK" && exit 1
           fi
           yes | "$CMDLINE" --licenses > /dev/null || true
-          "$CMDLINE" "ndk;27.2.12479018" "platforms;android-37" "build-tools;36.0.0"
+          API=37
+          if ! "$CMDLINE" "platforms;android-37"; then
+            echo "::warning::API 37 unavailable, validating API 36"
+            API=36
+          fi
+          "$CMDLINE" "ndk;27.2.12479018" "platforms;android-$API" "build-tools;35.0.0"
+          echo "PULSE_API=$API" >> "$GITHUB_ENV"
           echo "NDK_HOME=$SDK/ndk/27.2.12479018" >> $GITHUB_ENV
 
       - name: Setup Rust (aarch64-linux-android)
@@ -59,8 +65,8 @@ jobs:
           APP=src-tauri/gen/android/app
           mkdir -p "$APP/src/main/java/cl/pulse/app"
           cp src-tauri/android/*.kt "$APP/src/main/java/cl/pulse/app/"
-          sed -Ei 's/(compileSdk|targetSdk) = [0-9]+/\1 = 37/g' "$APP/build.gradle.kts"
-          grep 'targetSdk = 37' "$APP/build.gradle.kts"
+          sed -Ei "s/(compileSdk|targetSdk) = [0-9]+/\1 = $PULSE_API/g" "$APP/build.gradle.kts"
+          grep "targetSdk = $PULSE_API" "$APP/build.gradle.kts"
           echo '-keep class cl.pulse.app.PulseMediaPlugin { *; }' >> "$APP/proguard-rules.pro"
           npx tauri icon src-tauri/icons/pulse.svg
           python3 - <<'PY'
@@ -152,7 +158,7 @@ jobs:
           READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           NM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           "$READELF" -d "$SO" | grep 'Shared library: \[libc.so\]'
-          "$READELF" -lW "$SO" | awk '$1 == "LOAD" {seen=1; if ($NF+0 < 16384) bad=1} END {exit (!seen || bad)}'
+          "$READELF" -lW "$SO" | awk '$1 == "LOAD" {seen=1; if ($NF !~ /^0x(4000|8000|10000|200000)$/) bad=1} END {exit (!seen || bad)}'
           echo "--- getauxval symbol status ---"
           "$NM" -D "$SO" | grep -E "getauxval|init_have_lse_atomics" || true
           "$NM" "$SO" | grep -E " [Tt] (getauxval|init_have_lse_atomics)$" || true
