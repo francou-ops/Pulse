@@ -2,6 +2,15 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.13] - 2026-12-23
+
+### Nuevas funciones
+- **Portadas en Favoritos (macOS + Linux + Android):** las canciones favoritas ahora muestran la foto del álbum a la izquierda en lugar del número de pista.
+
+### Correcciones
+- **Android:** forzado enlace dinámico de `libc.so` (`dylib=c`) y `libc++_shared.so` junto a `NDK 27.2.12479018` para eliminar `libc.a` estática (`__libc_shared_globals` / `getauxval` SIGSEGV) en Android 17.
+- **CI / Auto-updater:** `build.yml` genera y sube `latest.json` junto a los archivos firmados `.app.tar.gz` / `.AppImage.sig` en cada release.
+
 ## [v0.3.5] - 2026-12-23
 
 ### Nuevas funciones
