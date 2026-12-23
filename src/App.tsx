@@ -66,7 +66,8 @@ type ViewState =
   | { type: "favorites" }
   | { type: "playlists" }
   | { type: "playlist"; id: string }
-  | { type: "request" };
+  | { type: "request" }
+  | { type: "downloads" };
 
 const INITIAL_PLAYBACK: PlaybackState = {
   currentSong: null,

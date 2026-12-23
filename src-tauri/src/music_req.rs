@@ -250,6 +250,85 @@ impl MusicReqClient {
         }
         Ok((bytes.to_vec(), mime))
     }
+
+    pub async fn connect_post_state(
+        &self,
+        raw_base_url: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/connect/state");
+        let req = self.http.post(&url).json(&payload);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {} enviando estado Connect", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn connect_get_devices(
+        &self,
+        raw_base_url: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/connect/devices");
+        let req = self.http.get(&url);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {} obteniendo dispositivos Connect", resp.status()));
+        }
+        resp.json::<Vec<serde_json::Value>>()
+            .await
+            .map_err(|e| format!("Error leyendo dispositivos Connect: {e}"))
+    }
+
+    pub async fn connect_send_command(
+        &self,
+        raw_base_url: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/connect/command");
+        let req = self.http.post(&url).json(&payload);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {} enviando comando Connect", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn connect_poll_commands(
+        &self,
+        raw_base_url: &str,
+        device_id: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let base_url = config::normalize_server_url(raw_base_url)?;
+        let url = format!("{base_url}/api/connect/commands/{device_id}");
+        let req = self.http.get(&url);
+        let resp = self
+            .apply_auth(req, &base_url)
+            .send()
+            .await
+            .map_err(|e| friendly_error(&e, &base_url))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {} consultando comandos Connect", resp.status()));
+        }
+        resp.json::<Vec<serde_json::Value>>()
+            .await
+            .map_err(|e| format!("Error leyendo comandos Connect: {e}"))
+    }
 }
 
 fn friendly_error(err: &reqwest::Error, base_url: &str) -> String {
