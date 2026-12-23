@@ -697,11 +697,11 @@ export function App() {
   return (
     <div className="flex h-full w-full flex-col bg-[#0B0B0F] text-white overflow-hidden">
       <div className="relative flex flex-1 overflow-hidden">
-        {/* Sidebar */}
+        {/* Sidebar (desktop) */}
         <aside
           className={`${
             sidebarOpen ? "w-[224px]" : "w-[68px]"
-          } flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0F0F15]/90 backdrop-blur-2xl transition-[width] duration-200 select-none`}
+          } hidden md:flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0F0F15]/90 backdrop-blur-2xl transition-[width] duration-200 select-none`}
         >
           {/* macOS traffic lights clearance & drag strip */}
           <div
@@ -1310,6 +1310,39 @@ export function App() {
         onOpenAlbum={(id) => navigate({ type: "album", id })}
         onOpenArtist={(id) => navigate({ type: "artist", id })}
       />
+
+      {/* Mobile Bottom Tab Bar (< 768px) */}
+      <nav className="safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
+        {[
+          { id: "home", label: "Inicio", icon: Home, onClick: () => navigate({ type: "home" }) },
+          { id: "albums", label: "Álbumes", icon: Disc3, onClick: () => navigate({ type: "albums" }) },
+          { id: "search", label: "Buscar", icon: Search, onClick: () => setShowSearch(true) },
+          { id: "request", label: "Pedir", icon: Download, onClick: () => navigate({ type: "request" }) },
+          { id: "settings", label: "Ajustes", icon: Settings, onClick: () => setShowSettings(true) },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active =
+            (tab.id === "home" && view.type === "home") ||
+            (tab.id === "albums" && (view.type === "albums" || view.type === "album")) ||
+            (tab.id === "request" && view.type === "request");
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={tab.onClick}
+              className={`flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10.5px] font-medium transition ${
+                active ? "text-white" : "text-white/45"
+              }`}
+            >
+              <Icon
+                className="h-5 w-5"
+                style={active ? { color: "rgb(var(--accent-rgb))" } : undefined}
+              />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Cmd+K Search Modal */}
       {showSearch && (

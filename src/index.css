@@ -131,3 +131,11 @@ input[type="range"].pulse-slider:hover::-webkit-slider-thumb {
 .animate-overlay-in {
   animation: overlayIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

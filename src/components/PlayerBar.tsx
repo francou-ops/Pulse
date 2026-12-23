@@ -187,17 +187,96 @@ export function PlayerBar({
   }
 
   return (
-    <footer className="relative z-30 flex h-[80px] shrink-0 items-center justify-between gap-4 border-t border-white/[0.06] bg-[#111117]/92 px-4 backdrop-blur-2xl">
-      {/* Subtle accent tint along top edge */}
+    <footer className="relative z-30 flex h-[64px] md:h-[80px] shrink-0 items-center justify-between gap-2 md:gap-4 border-t border-white/[0.06] bg-[#111117]/92 px-3 md:px-4 backdrop-blur-2xl">
+      {/* Subtle accent tint along top edge (also serves as mobile progress bar) */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-40 transition-colors duration-700"
         style={{
           background: `linear-gradient(90deg, transparent, rgba(var(--accent-rgb), 0.7), transparent)`,
         }}
       />
+      {song && (
+        <div className="md:hidden pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-white/10">
+          <div
+            className="h-full origin-left"
+            style={{
+              transform: `scaleX(${progressPct / 100})`,
+              backgroundColor: "rgb(var(--accent-rgb))",
+            }}
+          />
+        </div>
+      )}
 
-      {/* Left: Now Playing + Confirmed Audio Quality Badge */}
-      <div className="flex w-[30%] min-w-[220px] items-center gap-3">
+      {/* Mobile Mini-Player (< 768px) */}
+      <div className="flex md:hidden w-full items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => song && onToggleLyrics()}
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        >
+          <CoverArt
+            coverId={song?.coverArt}
+            alt={song?.title || "Sin reproducción"}
+            size={96}
+            rounded="rounded-lg"
+            onAccent={onAccent}
+            className="h-10 w-10 shrink-0 shadow-md ring-1 ring-white/[0.08]"
+          />
+          <div className="min-w-0 flex-1">
+            {song ? (
+              <>
+                <div className="truncate text-[13px] font-semibold text-white">
+                  {song.title}
+                </div>
+                <div className="truncate text-[11px] text-white/50">
+                  {song.artist}
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-white/35">Nada reproduciéndose</div>
+            )}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleLyrics}
+          disabled={!song}
+          className={`rounded-lg p-2 transition disabled:opacity-30 ${
+            showLyrics ? "text-white" : "text-white/50"
+          }`}
+          style={showLyrics ? { color: "rgb(var(--accent-rgb))" } : undefined}
+        >
+          <Mic2 className="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onTogglePause}
+          disabled={!song && playback.queue.length === 0}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-[#0B0B0F] shadow-md disabled:opacity-40"
+        >
+          {playback.isLoading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : playback.isPlaying ? (
+            <Pause className="h-4 w-4 fill-current" />
+          ) : (
+            <Play className="h-4 w-4 fill-current ml-0.5" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onNext}
+          disabled={!song}
+          className="p-1.5 text-white/75 disabled:opacity-30"
+        >
+          <SkipForward className="h-[18px] w-[18px] fill-current" />
+        </button>
+      </div>
+
+      {/* Left (desktop): Now Playing + Confirmed Audio Quality Badge */}
+      <div className="hidden md:flex w-[30%] min-w-[220px] items-center gap-3">
         <button
           type="button"
           onClick={() => song?.albumId && onOpenAlbum(song.albumId)}
@@ -346,8 +425,8 @@ export function PlayerBar({
         )}
       </div>
 
-      {/* Center: Controls & Interactive Pointer Seek Bar */}
-      <div className="flex max-w-[520px] flex-1 flex-col items-center gap-1.5">
+      {/* Center (desktop): Controls & Interactive Pointer Seek Bar */}
+      <div className="hidden md:flex max-w-[520px] flex-1 flex-col items-center gap-1.5">
         <div className="flex items-center gap-4">
           <button
             onClick={onToggleShuffle}
@@ -473,8 +552,8 @@ export function PlayerBar({
         </div>
       </div>
 
-      {/* Right: Lyrics, Queue, Volume (with mouse-wheel support) */}
-      <div className="flex w-[26%] min-w-[180px] items-center justify-end gap-2">
+      {/* Right (desktop): Lyrics, Queue, Volume (with mouse-wheel support) */}
+      <div className="hidden md:flex w-[26%] min-w-[180px] items-center justify-end gap-2">
         <button
           onClick={onToggleLyrics}
           title="Letras"
