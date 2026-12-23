@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -21,6 +22,8 @@ pub struct DownloadedTrack {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct DownloadIndex {
+    #[serde(default)]
+    generations: HashMap<String, u64>,
     tracks: HashMap<String, DownloadedTrack>,
 }
 
@@ -46,10 +49,24 @@ impl DownloadStore {
         }
     }
 
-    fn file_path(&self, song_id: &str) -> PathBuf {
+    fn file_path(&self, index: &DownloadIndex, song_id: &str) -> PathBuf {
+        if let Some(generation) = index.generations.get(song_id) {
+            return self.dir.join(format!(
+                "{:x}.{generation}.audio",
+                Sha256::digest(song_id.as_bytes())
+            ));
+        }
+        // Legacy files from 0.3.22.
+
         let safe_id: String = song_id
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         self.dir.join(format!("{safe_id}.audio"))
     }
@@ -57,7 +74,9 @@ impl DownloadStore {
     fn persist(&self, index: &DownloadIndex) -> Result<(), String> {
         let json = serde_json::to_string_pretty(index)
             .map_err(|e| format!("Error serializando índice de descargas: {e}"))?;
-        fs::write(&self.index_path, json)
+        let tmp = self.dir.join("index.tmp");
+        fs::write(&tmp, json)
+            .and_then(|_| fs::rename(tmp, &self.index_path))
             .map_err(|e| format!("Error guardando índice de descargas: {e}"))
     }
 
@@ -66,7 +85,7 @@ impl DownloadStore {
         let mut items: Vec<DownloadedTrack> = guard
             .tracks
             .values()
-            .filter(|t| self.file_path(&t.song.id).exists())
+            .filter(|t| self.file_path(&guard, &t.song.id).exists())
             .cloned()
             .collect();
         items.sort_by(|a, b| b.downloaded_at.cmp(&a.downloaded_at));
@@ -76,7 +95,7 @@ impl DownloadStore {
     pub fn get(&self, song_id: &str) -> Option<DownloadedTrack> {
         let guard = self.index.lock().unwrap();
         let track = guard.tracks.get(song_id)?.clone();
-        if self.file_path(song_id).exists() {
+        if self.file_path(&guard, song_id).exists() {
             Some(track)
         } else {
             None
@@ -84,8 +103,12 @@ impl DownloadStore {
     }
 
     pub fn read_bytes(&self, song_id: &str) -> Option<(Vec<u8>, DownloadedTrack)> {
-        let track = self.get(song_id)?;
-        let bytes = fs::read(self.file_path(song_id)).ok()?;
+        let guard = self.index.lock().ok()?;
+        let track = guard.tracks.get(song_id)?.clone();
+        let bytes = fs::read(self.file_path(&guard, song_id)).ok()?;
+        if bytes.len() as u64 != track.size_bytes {
+            return None;
+        }
         Some((bytes, track))
     }
 
@@ -96,7 +119,14 @@ impl DownloadStore {
         bytes: &[u8],
     ) -> Result<DownloadedTrack, String> {
         let _ = fs::create_dir_all(&self.dir);
-        let path = self.file_path(&song.id);
+        let mut guard = self.index.lock().map_err(|_| "Índice bloqueado")?;
+        let old = guard
+            .tracks
+            .contains_key(&song.id)
+            .then(|| self.file_path(&guard, &song.id));
+        let mut next = guard.clone();
+        next.generations.insert(song.id.clone(), rand::random());
+        let path = self.file_path(&next, &song.id);
         fs::write(&path, bytes).map_err(|e| format!("Error escribiendo archivo offline: {e}"))?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -109,25 +139,88 @@ impl DownloadStore {
             size_bytes: bytes.len() as u64,
             downloaded_at: now,
         };
-        let mut guard = self.index.lock().unwrap();
-        guard.tracks.insert(song.id, track.clone());
-        self.persist(&guard)?;
+        next.tracks.insert(song.id, track.clone());
+        if let Err(error) = self.persist(&next) {
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
+        *guard = next;
+        if let Some(old) = old {
+            let _ = fs::remove_file(old);
+        }
         Ok(track)
     }
 
     pub fn delete(&self, song_id: &str) -> Result<(), String> {
-        let _ = fs::remove_file(self.file_path(song_id));
         let mut guard = self.index.lock().unwrap();
-        guard.tracks.remove(song_id);
-        self.persist(&guard)
+        let mut next = guard.clone();
+        if next.tracks.remove(song_id).is_none() {
+            return Ok(());
+        }
+        let path = self.file_path(&guard, song_id);
+        next.generations.remove(song_id);
+        self.persist(&next)?;
+        *guard = next;
+        let _ = fs::remove_file(path);
+        Ok(())
     }
 
     pub fn clear(&self) -> Result<(), String> {
         let mut guard = self.index.lock().unwrap();
+        self.persist(&DownloadIndex::default())?;
         for id in guard.tracks.keys() {
-            let _ = fs::remove_file(self.file_path(id));
+            let _ = fs::remove_file(self.file_path(&guard, id));
         }
-        guard.tracks.clear();
-        self.persist(&guard)
+        *guard = DownloadIndex::default();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Song {
+        serde_json::from_value(serde_json::json!({
+            "id":id,"title":"Pulse","album":"A","artist":"B","duration":10,"starred":false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn colliding_ids_replace_restart_and_delete() {
+        let base = std::env::temp_dir().join(format!("pulse-{}", rand::random::<u64>()));
+        let store = DownloadStore::new(base.clone());
+        let save = |id, bytes: &[u8]| {
+            store
+                .save_track(track(id), StreamingQuality::Original, bytes)
+                .unwrap()
+        };
+        save("../a", b"one");
+        save("___a", b"two");
+        save("../a", b"three");
+        let reopened = DownloadStore::new(base.clone());
+        assert_eq!(reopened.read_bytes("../a").unwrap().0, b"three");
+        reopened.delete("../a").unwrap();
+        assert_eq!(reopened.read_bytes("___a").unwrap().0, b"two");
+        assert!(reopened.read_bytes("../a").is_none());
+        reopened.clear().unwrap();
+        assert!(DownloadStore::new(base.clone()).list().is_empty());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn failed_index_commit_keeps_previous_audio() {
+        let base = std::env::temp_dir().join(format!("pulse-{}", rand::random::<u64>()));
+        let store = DownloadStore::new(base.clone());
+        store
+            .save_track(track("a"), StreamingQuality::Original, b"one")
+            .unwrap();
+        fs::create_dir(store.dir.join("index.tmp")).unwrap();
+        assert!(store
+            .save_track(track("a"), StreamingQuality::Original, b"two")
+            .is_err());
+        assert_eq!(store.read_bytes("a").unwrap().0, b"one");
+        fs::remove_dir_all(base).unwrap();
     }
 }

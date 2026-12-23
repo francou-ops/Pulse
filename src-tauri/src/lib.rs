@@ -1,3 +1,6 @@
+mod lan;
+#[cfg(target_os = "android")]
+mod android;
 mod audio;
 mod cache;
 mod config;
@@ -9,7 +12,7 @@ mod subsonic;
 
 use audio::{AudioCommand, AudioEngine};
 use cache::DiskCache;
-use downloads::{DownloadStore, DownloadedTrack};
+use downloads::DownloadedTrack;
 use models::{
     Album, AlbumDetail, AppConfig, Artist, ArtistDetail, CacheStats, ConnectionStatus,
     CoverArtPayload, HomeData, LyricsPayload, MusicReqJob, MusicReqRequestBody,
@@ -19,14 +22,13 @@ use models::{
 use music_req::MusicReqClient;
 use std::sync::{Arc, Mutex};
 use subsonic::SubsonicClient;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 struct AppState {
     config: Mutex<AppConfig>,
     client: Mutex<Option<SubsonicClient>>,
     music_req: MusicReqClient,
     cache: Arc<DiskCache>,
-    downloads: Arc<DownloadStore>,
     audio: AudioEngine,
 }
 
@@ -76,7 +78,7 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
     };
 
     let client = SubsonicClient::new(server_url.clone(), username.clone(), password)?;
-    match client.ping().await {
+    match client.session_ping().await {
         Ok(ver) => {
             state.audio.send(AudioCommand::SetClient(Some(client.clone())));
             state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality.clone()));
@@ -92,7 +94,15 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
                 error: None,
             })
         }
-        Err(e) => Ok(ConnectionStatus {
+        Err((true,_)) if !client.downloads.list().is_empty() => {
+            state.audio.send(AudioCommand::PreferOffline(true));
+            state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
+            state.audio.send(AudioCommand::SetClient(Some(client.clone())));
+            *state.client.lock().map_err(|_| "Sesión bloqueada")? = Some(client);
+            Ok(ConnectionStatus { connected: true, server_url: Some(server_url), username: Some(username),
+                server_version: None, error: Some("Modo sin conexión".into()) })
+        }
+        Err((_,e)) => Ok(ConnectionStatus {
             connected: false,
             server_url: Some(server_url),
             username: Some(username),
@@ -136,6 +146,7 @@ async fn connect_server(
     if let Ok(mut guard) = state.client.lock() {
         *guard = Some(client.clone());
     }
+    state.audio.send(AudioCommand::PreferOffline(cfg.prefer_offline));
     state.audio.send(AudioCommand::SetClient(Some(client)));
     state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality));
     state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
@@ -167,6 +178,7 @@ fn logout(state: State<'_, AppState>) -> Result<(), String> {
     if let Ok(mut guard) = state.client.lock() {
         *guard = None;
     }
+    lan::revoke_stream();
     state.audio.send(AudioCommand::ClearQueue);
     state.audio.send(AudioCommand::SetClient(None));
     Ok(())
@@ -175,6 +187,8 @@ fn logout(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn update_settings(
     streaming_quality: StreamingQuality,
+    download_quality: Option<StreamingQuality>,
+    prefer_offline: Option<bool>,
     lrclib_enabled: bool,
     scrobble_enabled: bool,
     music_req_url: Option<String>,
@@ -182,6 +196,8 @@ fn update_settings(
     state: State<'_, AppState>,
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    if let Some(q) = download_quality { cfg.download_quality = q; }
+    if let Some(v) = prefer_offline { cfg.prefer_offline = v; }
     cfg.streaming_quality = streaming_quality.clone();
     cfg.lrclib_enabled = lrclib_enabled;
     cfg.scrobble_enabled = scrobble_enabled;
@@ -196,6 +212,7 @@ fn update_settings(
     if let Ok(mut guard) = state.config.lock() {
         *guard = cfg.clone();
     }
+    state.audio.send(AudioCommand::PreferOffline(cfg.prefer_offline));
     state.audio.send(AudioCommand::SetQuality(streaming_quality));
     state.audio.send(AudioCommand::SetScrobbleEnabled(scrobble_enabled));
     Ok(cfg)
@@ -305,24 +322,25 @@ async fn get_cover_art(
     state: State<'_, AppState>,
 ) -> Result<CoverArtPayload, String> {
     let sz = size.unwrap_or(500);
-    let cache_key = format!("{cover_id}_{sz}");
+    let client = get_client(&state)?;
+    let cache_key = format!("{}_{cover_id}_{sz}",client.account);
     if let Some(hit) = state.cache.get_cover(&cache_key) {
         return Ok(hit);
     }
-    let client = get_client(&state)?;
     let (bytes, mime) = client.fetch_cover_art(&cover_id, sz).await?;
     Ok(state.cache.put_cover(&cache_key, &bytes, &mime))
 }
 
 #[tauri::command]
 async fn get_lyrics(song: Song, state: State<'_, AppState>) -> Result<LyricsPayload, String> {
-    if let Some(cached) = state.cache.get_lyrics(&song.id) {
+    let client = get_client(&state)?;
+    let key = format!("{}_{}",client.account,song.id);
+    if let Some(cached) = state.cache.get_lyrics(&key) {
         return Ok(cached);
     }
 
-    let client = get_client(&state)?;
     if let Some(nav_lyrics) = client.get_lyrics_by_song_id(&song.id).await? {
-        state.cache.put_lyrics(&song.id, &nav_lyrics);
+        state.cache.put_lyrics(&key, &nav_lyrics);
         return Ok(nav_lyrics);
     }
 
@@ -336,7 +354,7 @@ async fn get_lyrics(song: Song, state: State<'_, AppState>) -> Result<LyricsPayl
             .fetch_lrclib_lyrics(&song.artist, &song.title, &song.album, song.duration)
             .await
         {
-            state.cache.put_lyrics(&song.id, &lrc);
+            state.cache.put_lyrics(&key, &lrc);
             return Ok(lrc);
         }
     }
@@ -365,10 +383,20 @@ fn get_playback_state(state: State<'_, AppState>) -> PlaybackState {
 }
 
 #[tauri::command]
-fn play_queue(songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
+async fn get_song(id: String, state: State<'_, AppState>) -> Result<Song, String> {
+    get_client(&state)?.get_song(&id).await
+}
+
+#[tauri::command]
+fn set_playing(playing: bool, state: State<'_, AppState>) {
+    state.audio.send(if playing { AudioCommand::Resume } else { AudioCommand::Pause });
+}
+
+#[tauri::command]
+fn play_queue(paused: Option<bool>, position: Option<f64>, original: Option<bool>, songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
     state
         .audio
-        .send(AudioCommand::PlayQueue { songs, start_index });
+        .send(AudioCommand::PlayQueue { songs, start_index, position, original: original.unwrap_or(false), paused: paused.unwrap_or(false) });
 }
 
 #[tauri::command]
@@ -573,11 +601,12 @@ async fn fetch_remote_image(
 
 #[tauri::command]
 fn list_downloads(state: State<'_, AppState>) -> Vec<DownloadedTrack> {
-    state.downloads.list()
+    get_client(&state).map(|c| c.downloads.list()).unwrap_or_default()
 }
 
 #[tauri::command]
 async fn download_song(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     song: Song,
     quality: Option<StreamingQuality>,
@@ -591,18 +620,20 @@ async fn download_song(
             .map(|c| c.download_quality.clone())
             .unwrap_or(StreamingQuality::Mp3_320),
     };
-    let bytes = client.fetch_audio_bytes(&song.id, &chosen_quality).await?;
-    state.downloads.save_track(song, chosen_quality, &bytes)
+    let bytes = client.fetch_with_progress(&song.id, &chosen_quality, |received,total| {
+        let _ = app.emit("download-progress", (&song.id, received, total));
+    }).await?;
+    client.downloads.save_track(song, chosen_quality, &bytes)
 }
 
 #[tauri::command]
 fn delete_download(state: State<'_, AppState>, song_id: String) -> Result<(), String> {
-    state.downloads.delete(&song_id)
+    get_client(&state)?.downloads.delete(&song_id)
 }
 
 #[tauri::command]
 fn clear_downloads(state: State<'_, AppState>) -> Result<(), String> {
-    state.downloads.clear()
+    get_client(&state)?.downloads.clear()
 }
 
 #[tauri::command]
@@ -670,7 +701,10 @@ async fn connect_poll_commands(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::plugin());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -689,19 +723,19 @@ pub fn run() {
                 .app_cache_dir()
                 .unwrap_or_else(|_| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.pulse.music"));
             let cache = Arc::new(DiskCache::with_base_dir(cache_dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
-            let downloads = Arc::new(DownloadStore::new(data_dir));
             let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let audio = AudioEngine::new(
                 app.handle().clone(),
+                cfg.prefer_offline,
                 cfg.volume,
                 cfg.streaming_quality.clone(),
             );
+            app.manage(lan::Devices::default());
             app.manage(AppState {
                 config: Mutex::new(cfg),
                 client: Mutex::new(None),
                 music_req,
                 cache,
-                downloads,
                 audio,
             });
             Ok(())
@@ -709,6 +743,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             restore_session,
+            lan::discover_lan, lan::control_lan,
             connect_server,
             logout,
             update_settings,
@@ -729,7 +764,7 @@ pub fn run() {
             get_cache_stats,
             clear_cache,
             get_playback_state,
-            play_queue,
+            get_song, set_playing, play_queue,
             play_queue_index,
             enqueue_song,
             enqueue_songs,

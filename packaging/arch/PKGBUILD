@@ -1,6 +1,6 @@
 # Maintainer: francou-ops
 pkgname=pulse-music
-pkgver=0.3.4
+pkgver=0.3.23
 pkgrel=1
 pkgdesc="Lightweight native Navidrome / OpenSubsonic music client (Tauri v2 + Rust + React)"
 arch=('x86_64' 'aarch64')
@@ -19,6 +19,7 @@ makedepends=(
   'nodejs'
   'npm'
   'pkgconf'
+  'cmake'
   'base-devel'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/francou-ops/Pulse/archive/refs/tags/v$pkgver.tar.gz")

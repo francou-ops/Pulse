@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronLeft,
@@ -26,7 +26,7 @@ import {
   Shuffle,
   Trash2,
 } from "lucide-react";
-import { api } from "./api";
+import { api, clearMemoryCoverCache } from "./api";
 import { CommandSearch } from "./components/CommandSearch";
 import { ConnectModal } from "./components/ConnectModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
@@ -70,8 +70,12 @@ type ViewState =
   | { type: "favorites" }
   | { type: "playlists" }
   | { type: "playlist"; id: string }
-  | { type: "request" }
+  | { type: "request"; query?: string }
   | { type: "downloads" };
+
+function playbackStorageKey(status: ConnectionStatus) {
+  return "pulse.playback." + JSON.stringify([status.serverUrl, status.username]);
+}
 
 const INITIAL_PLAYBACK: PlaybackState = {
   currentSong: null,
@@ -176,36 +180,91 @@ export function App() {
     document.documentElement.style.setProperty("--accent-rgb", rgb);
   }, []);
 
-  // Boot: restore session from keyring & subscribe to playback events
+  const resumeKey = useRef<string | null>(null);
+
+  // Keep playback history local to the device and scoped to the Navidrome account.
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
+    let pending: PlaybackState | undefined;
+    let lastSaved = "";
+    function save() {
+      const key = resumeKey.current;
+      if (!key || !pending || pending.isLoading || pending.error) return;
+      const { currentSong, queue, queueIndex, positionSecs } = pending;
+      try {
+        if (!currentSong) {
+          localStorage.removeItem(key);
+          lastSaved = "";
+          return;
+        }
+        const position = Math.floor(positionSecs * 10) / 10;
+        const value = JSON.stringify({ queue, queueIndex, position });
+        if (value !== lastSaved) {
+          localStorage.setItem(key, value);
+          lastSaved = value;
+        }
+      } catch {
+        // The player still works if device storage is unavailable.
+      }
+    }
+    const timer = window.setInterval(save, 1000);
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", save);
     (async () => {
       try {
-        const [cfg, status, pb] = await Promise.all([
-          api.getConfig(),
-          api.restoreSession(),
-          api.getPlaybackState(),
-        ]);
+        const [cfg, status] = await Promise.all([api.getConfig(), api.restoreSession()]);
+        if (disposed) return;
         setConfig(cfg);
         setConnection(status);
-        setPlayback(pb);
-      } catch (e) {
-        setConnection({
+        if (status.connected && status.error) setView({ type: "downloads" });
+        if (status.connected) resumeKey.current = playbackStorageKey(status);
+        unlisten = await listen<PlaybackState>("pulse://playback", ({ payload }) => {
+          const previous = pending;
+          pending = payload;
+          setPlayback(payload);
+          if (!previous || previous.currentSong?.id !== payload.currentSong?.id ||
+              previous.isPlaying !== payload.isPlaying || previous.isLoading !== payload.isLoading ||
+              Math.abs(previous.positionSecs - payload.positionSecs) > 1) save();
+        });
+        if (disposed) { unlisten(); return; }
+        const playback = await api.getPlaybackState();
+        if (disposed) return;
+        if (!pending) setPlayback(playback);
+        const key = resumeKey.current;
+        if (key && !playback.currentSong && !pending?.currentSong) {
+          try {
+            const raw = localStorage.getItem(key);
+            if (raw) {
+              const { queue, queueIndex, position } = JSON.parse(raw);
+              if (Array.isArray(queue) && Number.isInteger(queueIndex) &&
+                  queue[queueIndex]?.id && Number.isFinite(position) && position >= 0) {
+                await api.playQueue(queue, queueIndex, position, false, true);
+              }
+            }
+          } catch {
+            // An unreadable snapshot should never block startup.
+          }
+        }
+      } catch (error) {
+        if (!disposed) setConnection({
           connected: false,
           serverUrl: null,
           username: null,
           serverVersion: null,
-          error: String(e),
+          error: String(error),
         });
       } finally {
-        setBooting(false);
+        if (!disposed) setBooting(false);
       }
-      unlisten = await listen<PlaybackState>("pulse://playback", (event) => {
-        setPlayback(event.payload);
-      });
     })();
     return () => {
-      if (unlisten) unlisten();
+      disposed = true;
+      save();
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", save);
+      unlisten?.();
     };
   }, []);
 
@@ -219,15 +278,64 @@ export function App() {
     return () => clearTimeout(timer);
   }, []);
 
+  const latest = useRef(playback);
+  latest.current = playback;
+  const [albumGenre, setAlbumGenre] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [saved, setSaved] = useState(new Map<string,string | null>());
+  const albumCounts = new Map<string,number>();
+  for (const id of saved.values()) if (id) albumCounts.set(id,(albumCounts.get(id) || 0)+1);
+  const [progress, setProgress] = useState("");
+  const sessionId = useRef(0);
+  const tail = useRef(Promise.resolve());
+  const count = useRef(0);
+  const started = useRef(0);
+  useEffect(() => {
+    if (!connection?.connected) return;
+    api.listDownloads().then(items => setSaved(new Map(items.map(t => [t.song.id,t.song.albumId])))).catch(() => {});
+    const stop = listen<[string,number,number|null]>("download-progress", ({payload:[,bytes,total]}) => {
+      const speed = bytes / Math.max(.1,(Date.now()-started.current)/1000);
+      const remaining = total && speed ? Math.ceil((total-bytes)/speed) : null;
+      setProgress(count.current+" en cola · "+(total ? Math.floor(100*bytes/total)+"%" : (bytes/1048576).toFixed(1)+" MB")
+        +" · "+Math.round(speed/1024)+" KB/s"+(remaining === null ? "" : " · "+remaining+" s"));
+    });
+    return () => { void stop.then(f => f()); };
+  }, [connection?.connected, view.type]);
+  function download(song: Song, quality: Parameters<typeof api.downloadSong>[1]) {
+    const session = sessionId.current;
+    count.current++;
+    const job = tail.current.then(async () => {
+      if (session !== sessionId.current) throw Error("Sesión finalizada");
+      started.current = Date.now();
+      setProgress(count.current+" en cola · "+song.title);
+      await api.downloadSong(song,quality);
+      if (session !== sessionId.current) return;
+      setSaved(old => new Map(old).set(song.id,song.albumId));
+      window.dispatchEvent(new Event("downloads-changed"));
+    }).finally(() => { if (--count.current === 0) setProgress(""); });
+    tail.current = job.catch(() => {});
+    return job;
+  }
+
+  async function downloadAlbum(songs: Song[]) {
+    const jobs = await Promise.allSettled(songs.map(song => download(song,config?.downloadQuality)));
+    const ok = jobs.filter(j => j.status === "fulfilled").length;
+    showToast(`Descargadas ${ok}/${songs.length} canciones`);
+  }
+
   // Pulse Connect: 5s heartbeat + 2s remote command polling
   useEffect(() => {
     const musicReqUrl = config?.musicReqUrl?.trim();
-    if (!musicReqUrl) return;
+    if (!musicReqUrl || !connection?.connected) return;
     const isAndroid = /android/i.test(navigator.userAgent);
     const platform = isAndroid ? "android" : "desktop";
     const deviceName = isAndroid ? "Android" : "Pulse Desktop";
 
+    let posting = false, polling = false, stopped = false;
     const pushState = () => {
+      if (posting) return;
+      posting = true;
+      const playback = latest.current;
       const s = playback.currentSong;
       api
         .connectPostState({
@@ -245,46 +353,50 @@ export function App() {
           volume: playback.volume,
           updatedAt: Date.now(),
         })
-        .catch(() => {});
+        .catch(() => {}).finally(() => { posting = false; });
     };
 
     pushState();
     const hb = window.setInterval(pushState, 5000);
     const poll = window.setInterval(async () => {
+      if (polling) return;
+      polling = true;
       try {
+        if (stopped) return;
         const cmds = await api.connectPollCommands(connectDeviceId);
+        if (stopped) return;
         for (const cmd of cmds) {
           const action = String(cmd.action || "");
           const value = typeof cmd.value === "number" ? cmd.value : undefined;
           if (action === "play" || action === "pause" || action === "toggle") {
-            api.togglePause();
+            if (action === "toggle") await api.togglePause();
+            else await api.setPlaying(action === "play");
           } else if (action === "next") {
-            api.nextTrack();
+            await api.nextTrack();
           } else if (action === "prev") {
-            api.prevTrack();
+            await api.prevTrack();
           } else if (action === "seek" && value !== undefined) {
-            api.seekTo(value);
+            await api.seekTo(value);
           } else if (action === "volume" && value !== undefined) {
-            api.setVolume(value);
+            await api.setVolume(value);
           }
         }
       } catch {
         // ignore transient errors
+      } finally {
+        polling = false;
       }
     }, 2000);
 
     return () => {
+      stopped = true;
       window.clearInterval(hb);
       window.clearInterval(poll);
     };
   }, [
     config?.musicReqUrl,
+    connection?.connected,
     connectDeviceId,
-    playback.currentSong,
-    playback.isPlaying,
-    playback.positionSecs,
-    playback.durationSecs,
-    playback.volume,
   ]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Space play/pause)
@@ -386,6 +498,16 @@ export function App() {
     };
   }, [connection?.connected, goBack, goForward]);
 
+  const allAlbums = useCallback(async () => {
+    const items = new Map<string,Album>();
+    for (;;) {
+      const page = await api.getAlbums("alphabeticalByName",500,items.size);
+      const before = items.size;
+      page.forEach(a => items.set(a.id,a));
+      if (page.length < 500 || before === items.size) return [...items.values()];
+    }
+  }, []);
+
   const loadViewData = useCallback(async (target: ViewState) => {
     setViewLoading(true);
     setViewError(null);
@@ -395,7 +517,8 @@ export function App() {
           setHome(await api.getHome());
           break;
         case "albums":
-          setAlbums(await api.getAlbums("alphabeticalByName", 150, 0));
+          setAlbumGenre("");
+          setAlbums(await allAlbums());
           break;
         case "album":
           setAlbumDetail(await api.getAlbum(target.id));
@@ -436,7 +559,7 @@ export function App() {
       await api.pingServer();
       const [h, a] = await Promise.all([
         api.getHome(),
-        api.getAlbums("alphabeticalByName", 150, 0),
+        allAlbums(),
       ]);
       setHome(h);
       setAlbums(a);
@@ -569,6 +692,15 @@ export function App() {
           onClick: () => api.playQueue([song], 0),
         },
         {
+          id: "download-song",
+          label: saved.has(song.id) ? "Descargar de nuevo" : "Descargar",
+          icon: <Download size={15}/>,
+          onClick: async () => {
+            try { await download(song,config?.downloadQuality); showToast("Descargada · "+song.title); }
+            catch(e) { showToast(String(e)); }
+          },
+        },
+        {
           id: "play-next",
           label: "Reproducir siguiente",
           icon: <ListEnd className="h-3.5 w-3.5" />,
@@ -656,6 +788,15 @@ export function App() {
           onClick: () => handlePlayAlbum(album.id),
         },
         {
+          id: "download-album",
+          label: "Descargar álbum",
+          icon: <Download size={15}/>,
+          onClick: async () => {
+            try { await downloadAlbum(await resolveAlbumSongs(album)); }
+            catch(e) { showToast(String(e)); }
+          },
+        },
+        {
           id: "shuffle-album",
           label: "Reproducir en aleatorio",
           icon: <Shuffle className="h-3.5 w-3.5" />,
@@ -735,7 +876,15 @@ export function App() {
   }
 
   async function handleLogout() {
+    sessionId.current++;
+    resumeKey.current = null;
     await api.logout();
+    clearMemoryCoverCache();
+    setProgress("");
+    setSaved(new Map());
+    setShowConnect(false);
+    setShowSearch(false);
+    setView({type:"home"});
     setShowSettings(false);
     setShowLyrics(false);
     setShowQueue(false);
@@ -773,6 +922,7 @@ export function App() {
         initialUsername={config?.username}
         initialError={connection?.error}
         onConnected={async (status) => {
+          resumeKey.current = playbackStorageKey(status);
           setConnection(status);
           setConfig(await api.getConfig());
           setView({ type: "home" });
@@ -850,7 +1000,7 @@ export function App() {
           <nav className="flex-1 space-y-1 px-2.5 overflow-y-auto">
             {sidebarOpen && (
               <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-white/30">
-                Biblioteca
+                Explorar
               </div>
             )}
             {navItems.map((item) => {
@@ -861,8 +1011,14 @@ export function App() {
                 (item.id === "artists" && view.type === "artist") ||
                 (item.id === "playlists" && view.type === "playlist");
               return (
+                <div key={item.id}>
+                  {sidebarOpen && (item.id === "albums" || item.id === "request") && (
+                    <div className="px-2.5 pb-1 pt-5 text-[11px] font-semibold text-white/45">
+                      {item.id === "albums" ? "Biblioteca" : "Servicios"}
+                    </div>
+                  )}
                 <button
-                  key={item.id}
+                  title={item.label}
                   onClick={() => navigate({ type: item.id } as ViewState)}
                   className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition ${
                     active
@@ -873,11 +1029,11 @@ export function App() {
                   <Icon
                     className="h-[17px] w-[17px] shrink-0"
                     style={
-                      active ? { color: "rgb(var(--accent-rgb))" } : undefined
+                      { color: "rgb(var(--accent-rgb))" }
                     }
                   />
                   {sidebarOpen && <span className="truncate">{item.label}</span>}
-                </button>
+                </button></div>
               );
             })}
           </nav>
@@ -916,7 +1072,7 @@ export function App() {
         </aside>
 
         {/* Main Content Area */}
-        <main className="relative flex flex-1 flex-col overflow-hidden bg-[#0B0B0F]">
+        <main className="relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-[#0B0B0F]">
           <div className="dynamic-glow pointer-events-none absolute inset-x-0 top-0 h-[340px]" />
 
           {/* Top Bar */}
@@ -966,7 +1122,7 @@ export function App() {
           </header>
 
           {/* Scrollable View Body */}
-          <div className="relative z-10 flex-1 overflow-y-auto px-7 pb-8">
+          <div className="relative z-10 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 md:px-7 pb-8">
             {viewError && (
               <div className="mb-5 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
                 {viewError}
@@ -1025,10 +1181,16 @@ export function App() {
                     <h1 className="text-3xl font-bold tracking-tight text-white">
                       Álbumes
                     </h1>
+                    <div className="flex flex-wrap gap-2">
+                      {["", ...new Set(albums.map(a => a.genre?.trim() || "").filter(Boolean).sort())].map(g =>
+                        <button key={g} aria-pressed={g === albumGenre} onClick={() => setAlbumGenre(g)}
+                          className="rounded-full bg-white/10 px-4 py-2 text-xs aria-pressed:bg-white aria-pressed:text-black">{g || "Todos"}</button>)}
+                    </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {albums.map((album) => (
+                      {albums.filter(a => !albumGenre || a.genre?.trim() === albumGenre).map((album) => (
                         <AlbumCard
                           key={album.id}
+                          downloaded={album.songCount>0 && albumCounts.get(album.id) === album.songCount}
                           album={album}
                           onOpen={() =>
                             navigate({ type: "album", id: album.id })
@@ -1057,7 +1219,7 @@ export function App() {
                         rounded="rounded-2xl"
                         className="h-48 w-48 sm:h-52 sm:w-52 shrink-0 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.75)] ring-1 ring-white/10"
                       />
-                      <div className="min-w-0 flex-1 space-y-2">
+                      <div className="w-full min-w-0 sm:flex-1 space-y-2">
                         <div className="text-[11px] font-semibold uppercase tracking-widest text-white/45">
                           Álbum
                         </div>
@@ -1085,7 +1247,7 @@ export function App() {
                             {totalDurationLabel(albumDetail.songs)}
                           </span>
                         </div>
-                        <div className="flex items-center gap-3 pt-3">
+                        <div className="flex min-w-0 flex-wrap items-center gap-3 pt-3">
                           <button
                             onClick={() =>
                               albumDetail.songs.length > 0 &&
@@ -1111,25 +1273,11 @@ export function App() {
                             Aleatorio
                           </button>
                           <button
-                            onClick={async () => {
-                              if (albumDetail.songs.length === 0) return;
-                              const q = config?.downloadQuality || "mp3_320";
-                              showToast(`Descargando ${albumDetail.songs.length} canciones (${q})…`);
-                              let ok = 0;
-                              for (const s of albumDetail.songs) {
-                                try {
-                                  await api.downloadSong(s, q);
-                                  ok += 1;
-                                } catch {
-                                  // continue remaining tracks
-                                }
-                              }
-                              showToast(`Descargadas ${ok}/${albumDetail.songs.length} canciones offline`);
-                            }}
+                            onClick={() => downloadAlbum(albumDetail.songs)}
                             title="Descargar álbum offline"
                             className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
                           >
-                            <Download className="h-4 w-4" />
+                            {albumDetail.songs.length > 0 && albumDetail.songs.every(s => saved.has(s.id)) ? "✓" : <Download className="h-4 w-4" />}
                           </button>
                           <button
                             onClick={(e) => {
@@ -1147,7 +1295,7 @@ export function App() {
 
                     <div className="space-y-0.5 border-t border-white/[0.06] pt-4">
                       {albumDetail.songs.map((song, idx) => (
-                        <SongRow
+                        <SongRow downloaded={saved.has(song.id)}
                           key={song.id}
                           song={song}
                           index={idx}
@@ -1296,7 +1444,7 @@ export function App() {
                           )}
                           <div className="space-y-0.5">
                             {filtered.map((song, idx) => (
-                              <SongRow
+                              <SongRow downloaded={saved.has(song.id)}
                                 key={song.id}
                                 song={song}
                                 index={idx}
@@ -1320,8 +1468,24 @@ export function App() {
                 {view.type === "playlists" && (
                   <div className="space-y-6">
                     <h1 className="text-3xl font-bold tracking-tight text-white">
-                      Playlists
+                      Tu biblioteca
+                      <button aria-label="Crear playlist" className="ml-4" onClick={() => setCreating(!creating)}>+</button>
+                      <button aria-label="Ajustes" className="float-right p-2" onClick={() => setShowSettings(true)}><Settings size={20}/></button>
                     </h1>
+                    {creating && <form className="flex gap-2" onSubmit={async e => {
+                      e.preventDefault();
+                      const name = String(new FormData(e.currentTarget).get("name")).trim();
+                      if (!name) return;
+                      try { const pl = await api.createPlaylist(name,[]); setPlaylists(old => [...old,pl]); setCreating(false); }
+                      catch(err) { showToast(String(err)); }
+                    }}>
+                      <input autoFocus required name="name" className="min-w-0 flex-1 rounded-lg bg-white/10 p-3" placeholder="Nombre de la playlist"/>
+                      <button>Crear</button>
+                    </form>}
+                    <div className="flex flex-wrap gap-2 md:hidden">
+                      {navItems.slice(1).filter(t => t.id !== "playlists").map(t =>
+                        <button key={t.id} className="rounded-full bg-white/10 px-3 py-2 text-sm" onClick={() => navigate({type:t.id} as ViewState)}>{t.label}</button>)}
+                    </div>
                     {playlists.length === 0 ? (
                       <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-12 text-center text-sm text-white/40">
                         No hay playlists creadas en Navidrome.
@@ -1399,7 +1563,7 @@ export function App() {
 
                     <div className="space-y-0.5 border-t border-white/[0.06] pt-4">
                       {playlistDetail.songs.map((song, idx) => (
-                        <SongRow
+                        <SongRow downloaded={saved.has(song.id)}
                           key={`${song.id}-${idx}`}
                           song={song}
                           index={idx}
@@ -1419,6 +1583,7 @@ export function App() {
                 )}
                 {view.type === "request" && (
                   <RequestView
+                    initialQuery={view.query}
                     musicReqUrl={config?.musicReqUrl || ""}
                     onJobCompleted={refreshLibraryAfterDownload}
                   />
@@ -1427,28 +1592,12 @@ export function App() {
                   <DownloadsView
                     downloadQuality={config?.downloadQuality || "mp3_320"}
                     preferOffline={config?.preferOffline ?? true}
-                    onChangeDownloadQuality={(q) => {
-                      if (!config) return;
-                      const next = { ...config, downloadQuality: q };
-                      setConfig(next);
-                      api
-                        .updateSettings(
-                          next.streamingQuality,
-                          next.lrclibEnabled,
-                          next.scrobbleEnabled,
-                          next.musicReqUrl
-                        )
-                        .catch(() => {});
-                    }}
-                    onTogglePreferOffline={(prefer) => {
-                      if (!config) return;
-                      setConfig({ ...config, preferOffline: prefer });
-                    }}
+                    onChangeDownloadQuality={q => config && api.updateSettings(config.streamingQuality,config.lrclibEnabled,
+                      config.scrobbleEnabled,undefined,undefined,q).then(setConfig).catch(e => showToast(String(e)))}
+                    onTogglePreferOffline={v => config && api.updateSettings(config.streamingQuality,config.lrclibEnabled,
+                      config.scrobbleEnabled,undefined,undefined,undefined,v).then(setConfig).catch(e => showToast(String(e)))}
                     onPlayQueue={(songs, idx) => api.playQueue(songs, idx)}
-                    onStreamFlacFromServer={(song) => {
-                      api.playQueue([song], 0);
-                      api.setQualityLive("original", true).catch(() => {});
-                    }}
+                    onStreamFlacFromServer={song => api.playQueue([song],0,0,true)}
                   />
                 )}
               </div>
@@ -1532,7 +1681,7 @@ export function App() {
           onDownloadSong={async (song) => {
             const q = config?.downloadQuality || "mp3_320";
             try {
-              await api.downloadSong(song, q);
+              await download(song, q);
               showToast(`Descargada: ${song.title} (${q})`);
             } catch (err) {
               showToast(typeof err === "string" ? err : String(err));
@@ -1559,26 +1708,42 @@ export function App() {
       {showConnect && (
         <ConnectModal
           currentDeviceId={connectDeviceId}
+          onTransferHere={async d => {
+            if (!d.songId) return;
+            try {
+              const song = await api.getSong(d.songId);
+              await api.playQueue([song],0,d.positionSec);
+              for (let i=0; i<900; i++) {
+                await new Promise(resolve => setTimeout(resolve,200));
+                const state = await api.getPlaybackState();
+                if (state.currentSong?.id !== song.id) return;
+                if (state.error) throw state.error;
+                if (!state.isLoading && state.isPlaying) {
+                  if (d.isPlaying) await api.connectSendCommand({targetDeviceId:d.deviceId,action:"pause"});
+                  return;
+                }
+              }
+              showToast("La transferencia tardó demasiado");
+            } catch(e) { showToast(String(e)); }
+          }}
           onClose={() => setShowConnect(false)}
           onToast={showToast}
         />
       )}
 
+      {progress && <div role="status" className="truncate bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
       {/* Mobile Bottom Tab Bar (< 768px) */}
       <nav className="safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
         {[
           { id: "home", label: "Inicio", icon: Home, onClick: () => navigate({ type: "home" }) },
-          { id: "albums", label: "Álbumes", icon: Disc3, onClick: () => navigate({ type: "albums" }) },
-          { id: "downloads", label: "Descargas", icon: HardDrive, onClick: () => navigate({ type: "downloads" }) },
-          { id: "request", label: "Pedir", icon: Download, onClick: () => navigate({ type: "request" }) },
-          { id: "settings", label: "Ajustes", icon: Settings, onClick: () => setShowSettings(true) },
+          { id: "search", label: "Buscar", icon: Search, onClick: () => setShowSearch(true) },
+          { id: "playlists", label: "Tu biblioteca", icon: ListMusic, onClick: () => navigate({type:"playlists"}) },
         ].map((tab) => {
           const Icon = tab.icon;
           const active =
-            (tab.id === "home" && view.type === "home") ||
-            (tab.id === "albums" && (view.type === "albums" || view.type === "album")) ||
-            (tab.id === "downloads" && view.type === "downloads") ||
-            (tab.id === "request" && view.type === "request");
+            (tab.id === "home" && !showSearch && view.type === "home") ||
+            (tab.id === "search" && (showSearch || view.type === "request")) ||
+            (tab.id === "playlists" && !showSearch && !["home","request"].includes(view.type));
           return (
             <button
               key={tab.id}
@@ -1601,6 +1766,7 @@ export function App() {
       {/* Cmd+K Search Modal */}
       {showSearch && (
         <CommandSearch
+          browse={(type,query) => { setShowSearch(false); navigate(type === "request" ? {type,query} : {type}); }}
           onClose={() => setShowSearch(false)}
           onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}
@@ -1714,11 +1880,12 @@ function AlbumSection({
 }
 
 function AlbumCard({
-  album,
+  downloaded, album,
   onOpen,
   onPlay,
   onOpenMenu,
 }: {
+  downloaded?: boolean;
   album: Album;
   onOpen: () => void;
   onPlay: () => void;
@@ -1765,7 +1932,7 @@ function AlbumCard({
       </div>
       <div className="mt-2.5 px-0.5">
         <div className="truncate text-[13.5px] font-medium text-white/95">
-          {album.name}
+          {downloaded && <span title="Descargado" className="text-emerald-400">✓ </span>}{album.name}
         </div>
         <div className="truncate text-xs text-white/45">
           {album.artist}

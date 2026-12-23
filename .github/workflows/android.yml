@@ -37,7 +37,13 @@ jobs:
             echo "sdkmanager not found under $SDK" && exit 1
           fi
           yes | "$CMDLINE" --licenses > /dev/null || true
-          "$CMDLINE" "ndk;27.2.12479018" "platforms;android-34" "build-tools;34.0.0"
+          API=37
+          if ! "$CMDLINE" "platforms;android-37"; then
+            echo "::warning::API 37 unavailable, validating API 36"
+            API=36
+          fi
+          "$CMDLINE" "ndk;27.2.12479018" "platforms;android-$API" "build-tools;35.0.0"
+          echo "PULSE_API=$API" >> "$GITHUB_ENV"
           echo "NDK_HOME=$SDK/ndk/27.2.12479018" >> $GITHUB_ENV
 
       - name: Setup Rust (aarch64-linux-android)
@@ -56,6 +62,12 @@ jobs:
       - name: Initialize Tauri Android project & apply Pulse icon
         run: |
           npx tauri android init --ci
+          APP=src-tauri/gen/android/app
+          mkdir -p "$APP/src/main/java/cl/pulse/app"
+          cp src-tauri/android/*.kt "$APP/src/main/java/cl/pulse/app/"
+          sed -Ei "s/(compileSdk|targetSdk) = [0-9]+/\1 = $PULSE_API/g" "$APP/build.gradle.kts"
+          grep "targetSdk = $PULSE_API" "$APP/build.gradle.kts"
+          echo '-keep class cl.pulse.app.PulseMediaPlugin { *; }' >> "$APP/proguard-rules.pro"
           npx tauri icon src-tauri/icons/pulse.svg
           python3 - <<'PY'
           import re
@@ -65,6 +77,10 @@ jobs:
               xml = f.read()
           perms = [
               "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.ACCESS_LOCAL_NETWORK",
+              "android.permission.ACCESS_WIFI_STATE",
+              "android.permission.CHANGE_WIFI_MULTICAST_STATE",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
               "android.permission.WAKE_LOCK",
@@ -91,6 +107,8 @@ jobs:
                   '<application android:usesCleartextTraffic="true"',
                   1,
               )
+          service = '<service android:name=".MediaPlaybackService" android:exported="true" android:foregroundServiceType="mediaPlayback"><intent-filter><action android:name="android.media.browse.MediaBrowserService" /></intent-filter></service>'
+          xml = xml.replace("</application>", service + "</application>", 1)
           ET.fromstring(xml)
           with open(path, "w", encoding="utf-8") as f:
               f.write(xml)
@@ -143,7 +161,8 @@ jobs:
           SO="src-tauri/target/aarch64-linux-android/release/libpulse_lib.so"
           READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           NM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-          "$READELF" -d "$SO" | grep -E "NEEDED" || true
+          "$READELF" -d "$SO" | grep 'Shared library: \[libc.so\]'
+          "$READELF" -lW "$SO" | awk '$1 == "LOAD" {seen=1; if ($NF !~ /^0x(4000|8000|10000|200000)$/) bad=1} END {exit (!seen || bad)}'
           echo "--- getauxval symbol status ---"
           "$NM" -D "$SO" | grep -E "getauxval|init_have_lse_atomics" || true
           "$NM" "$SO" | grep -E " [Tt] (getauxval|init_have_lse_atomics)$" || true
@@ -168,7 +187,7 @@ jobs:
 
           for APK in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk'); do
             OUT="${APK/-unsigned.apk/-signed.apk}"
-            "$ZIPALIGN" -f 4 "$APK" "${APK}.aligned"
+            "$ZIPALIGN" -P 16 -f 4 "$APK" "${APK}.aligned"
             "$APKSIGNER" sign \
               --ks "$KS_PATH" \
               --ks-key-alias "$KEY_ALIAS" \
@@ -176,6 +195,7 @@ jobs:
               --key-pass "env:KEY_PASS" \
               --out "$OUT" \
               "${APK}.aligned"
+            "$ZIPALIGN" -c -P 16 4 "$OUT"
             "$APKSIGNER" verify --verbose "$OUT"
             rm -f "${APK}.aligned" "$APK"
             echo "Signed and verified APK: $OUT"
@@ -204,7 +224,7 @@ jobs:
             -dname "CN=Pulse Debug,O=Pulse,C=CL"
           for APK in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk'); do
             OUT="${APK/-unsigned.apk/-signed.apk}"
-            "$ZIPALIGN" -f 4 "$APK" "${APK}.aligned"
+            "$ZIPALIGN" -P 16 -f 4 "$APK" "${APK}.aligned"
             "$APKSIGNER" sign --ks "$DEBUG_KS" --ks-pass pass:android \
               --key-pass pass:android --out "$OUT" "${APK}.aligned"
             rm -f "${APK}.aligned" "$APK"

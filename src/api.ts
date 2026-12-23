@@ -30,7 +30,10 @@ const MEMORY_COVER_LIMIT = 24;
 const memoryCoverCache = new Map<string, CoverArtPayload>();
 const pendingCovers = new Map<string, Promise<CoverArtPayload>>();
 
+let generation = 0;
 export function clearMemoryCoverCache() {
+  generation++;
+  pendingCovers.clear();
   memoryCoverCache.clear();
 }
 
@@ -38,7 +41,7 @@ export async function fetchCoverArt(
   coverId: string,
   size = 480
 ): Promise<CoverArtPayload> {
-  const key = `${coverId}_${size}`;
+  const key = `${generation}_${coverId}_${size}`;
   const hit = memoryCoverCache.get(key);
   if (hit) {
     // Refresh LRU order
@@ -84,9 +87,11 @@ export const api = {
     lrclibEnabled: boolean,
     scrobbleEnabled: boolean,
     musicReqUrl?: string,
-    musicReqApiKey?: string
+    musicReqApiKey?: string,
+    downloadQuality?: StreamingQuality,
+    preferOffline?: boolean
   ) =>
-    invoke<AppConfig>("update_settings", {
+    invoke<AppConfig>("update_settings", { downloadQuality, preferOffline,
       streamingQuality,
       lrclibEnabled,
       scrobbleEnabled,
@@ -122,8 +127,10 @@ export const api = {
     await invoke<void>("clear_cache");
   },
   getPlaybackState: () => invoke<PlaybackState>("get_playback_state"),
-  playQueue: (songs: Song[], startIndex: number) =>
-    invoke<void>("play_queue", { songs, startIndex }),
+  getSong: (id: string) => invoke<Song>("get_song", {id}),
+  setPlaying: (playing: boolean) => invoke<void>("set_playing", {playing}),
+  playQueue: (songs: Song[], startIndex: number, position?: number, original = false, paused = false) =>
+    invoke<void>("play_queue", { songs, startIndex, position, original, paused }),
   playQueueIndex: (index: number) =>
     invoke<void>("play_queue_index", { index }),
   enqueueSong: (song: Song) => invoke<void>("enqueue_song", { song }),

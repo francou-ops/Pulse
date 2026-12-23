@@ -50,6 +50,8 @@ export function DownloadsView({
 
   useEffect(() => {
     refresh();
+    window.addEventListener("downloads-changed", refresh);
+    return () => window.removeEventListener("downloads-changed", refresh);
   }, []);
 
   const totalBytes = tracks.reduce((acc, t) => acc + t.sizeBytes, 0);

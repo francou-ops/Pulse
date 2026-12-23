@@ -22,6 +22,8 @@ pub struct SubsonicAuth {
 pub struct SubsonicClient {
     http: Client,
     auth: SubsonicAuth,
+    pub downloads: std::sync::Arc<crate::downloads::DownloadStore>,
+    pub account: String,
 }
 
 impl SubsonicClient {
@@ -32,7 +34,19 @@ impl SubsonicClient {
             .user_agent("Pulse/0.1.0")
             .build()
             .map_err(|e| format!("Error inicializando cliente HTTP: {e}"))?;
+        let account = hex::encode(sha2::Sha256::digest(format!("{}\0{}",server_url.trim_end_matches('/'),username)));
+        let base = crate::config::config_dir()?;
+        let scoped = base.join("accounts").join(&account);
+        let previous = crate::config::load_config();
+        let legacy = base.join("downloads");
+        if previous.username.as_ref() == Some(&username) && previous.server_url.as_ref() == Some(&server_url)
+            && legacy.join("index.json").is_file() && !scoped.join("downloads").exists() {
+            std::fs::create_dir_all(&scoped).and_then(|_|std::fs::rename(&legacy,scoped.join("downloads")))
+                .map_err(|e|format!("Error migrando descargas: {e}"))?;
+        }
         Ok(Self {
+            account,
+            downloads: std::sync::Arc::new(crate::downloads::DownloadStore::new(scoped)),
             http,
             auth: SubsonicAuth {
                 server_url: server_url.trim_end_matches('/').to_string(),
@@ -56,6 +70,11 @@ impl SubsonicClient {
     }
 
     async fn get_json(&self, endpoint: &str, extra: &[(&str, &str)]) -> Result<Value, String> {
+        self.request_json(endpoint, extra).await.map_err(|(_,message)| message)
+    }
+
+    // Only network failures may open an existing offline session.
+    async fn request_json(&self, endpoint: &str, extra: &[(&str, &str)]) -> Result<Value, (bool, String)> {
         let url = format!("{}/rest/{}", self.auth.server_url, endpoint);
         let mut params = self.auth_params();
         for (k, v) in extra {
@@ -68,21 +87,21 @@ impl SubsonicClient {
             .query(&params)
             .send()
             .await
-            .map_err(|e| friendly_network_error(&e, &self.auth.server_url))?;
+            .map_err(|e| (e.is_connect() || e.is_timeout(), friendly_network_error(&e, &self.auth.server_url)))?;
 
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("El servidor respondió HTTP {status}"));
+            return Err((false,format!("El servidor respondió HTTP {status}")));
         }
 
         let body: Value = resp
             .json()
             .await
-            .map_err(|e| format!("Respuesta inválida del servidor: {e}"))?;
+            .map_err(|_| (false, "Respuesta inválida del servidor".to_owned()))?;
 
         let root = body
             .get("subsonic-response")
-            .ok_or_else(|| "Respuesta sin campo subsonic-response".to_string())?;
+            .ok_or_else(|| (false,"Respuesta sin campo subsonic-response".to_string()))?;
 
         if root.get("status").and_then(|s| s.as_str()) != Some("ok") {
             let msg = root
@@ -90,14 +109,18 @@ impl SubsonicClient {
                 .and_then(|e| e.get("message"))
                 .and_then(|m| m.as_str())
                 .unwrap_or("Error de autenticación o API en Navidrome");
-            return Err(msg.to_string());
+            return Err((false,msg.to_string()));
         }
 
         Ok(root.clone())
     }
 
     pub async fn ping(&self) -> Result<String, String> {
-        let root = self.get_json("ping.view", &[]).await?;
+        self.session_ping().await.map_err(|(_,msg)|msg)
+    }
+
+    pub async fn session_ping(&self) -> Result<String, (bool,String)> {
+        let root = self.request_json("ping.view", &[]).await?;
         let ver = root
             .get("serverVersion")
             .or_else(|| root.get("version"))
@@ -146,6 +169,11 @@ impl SubsonicClient {
             .map(|arr| arr.iter().filter_map(parse_album).collect())
             .unwrap_or_default();
         Ok(albums)
+    }
+
+    pub async fn get_song(&self, id: &str) -> Result<Song, String> {
+        self.get_json("getSong.view", &[("id", id)]).await?.get("song")
+            .and_then(parse_song).ok_or_else(|| "Canción no encontrada".into())
     }
 
     pub async fn get_album(&self, id: &str) -> Result<AlbumDetail, String> {
@@ -358,18 +386,6 @@ impl SubsonicClient {
         Ok(())
     }
 
-    pub fn cover_art_url(&self, cover_id: &str, size: u32) -> String {
-        let mut params = self.auth_params();
-        params.push(("id".to_string(), cover_id.to_string()));
-        params.push(("size".to_string(), size.to_string()));
-        let query = params
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        format!("{}/rest/getCoverArt.view?{query}", self.auth.server_url)
-    }
-
     pub async fn fetch_cover_art(&self, cover_id: &str, size: u32) -> Result<(Vec<u8>, String), String> {
         let url = format!("{}/rest/getCoverArt.view", self.auth.server_url);
         let mut params = self.auth_params();
@@ -414,6 +430,11 @@ impl SubsonicClient {
         song_id: &str,
         quality: &StreamingQuality,
     ) -> Result<Vec<u8>, String> {
+        self.fetch_with_progress(song_id, quality, |_,_| {}).await
+    }
+
+    pub async fn fetch_with_progress(&self, song_id: &str, quality: &StreamingQuality,
+        progress: impl Fn(usize, Option<u64>)) -> Result<Vec<u8>, String> {
         let url = format!("{}/rest/stream.view", self.auth.server_url);
         let mut params = self.auth_params();
         params.push(("id".to_string(), song_id.to_string()));
@@ -429,7 +450,7 @@ impl SubsonicClient {
             .build()
             .map_err(|e| format!("Error creando cliente de streaming: {e}"))?;
 
-        let resp = stream_client
+        let mut resp = stream_client
             .get(&url)
             .query(&params)
             .send()
@@ -440,14 +461,21 @@ impl SubsonicClient {
             return Err(format!("Error al streamear audio (HTTP {})", resp.status()));
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("Error leyendo stream de audio: {e}"))?;
+        let total = resp.content_length();
+        let mut bytes = Vec::new();
+        let mut last = std::time::Instant::now();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "Stream interrumpido")? {
+            bytes.extend_from_slice(&chunk);
+            if last.elapsed().as_millis() >= 250 {
+                progress(bytes.len(), total);
+                last = std::time::Instant::now();
+            }
+        }
+        progress(bytes.len(), total);
         if bytes.is_empty() {
             return Err("El stream de audio llegó vacío".to_string());
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 
     pub async fn get_lyrics_by_song_id(&self, song_id: &str) -> Result<Option<LyricsPayload>, String> {
@@ -626,7 +654,7 @@ fn friendly_network_error(err: &reqwest::Error, server_url: &str) -> String {
     } else if err.is_connect() {
         format!("No se pudo conectar a {server_url}. Verifica que Navidrome esté encendido y accesible.")
     } else {
-        format!("Error de red: {err}")
+        "Error de red al contactar con el servidor".into()
     }
 }
 

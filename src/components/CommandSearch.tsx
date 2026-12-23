@@ -6,6 +6,7 @@ import { formatDuration } from "../utils";
 import { CoverArt } from "./CoverArt";
 
 interface CommandSearchProps {
+  browse: (type:"downloads"|"request", query?: string) => void;
   onClose: () => void;
   onPlaySong: (songs: Song[], idx: number) => void;
   onOpenAlbum: (albumId: string) => void;
@@ -13,7 +14,7 @@ interface CommandSearchProps {
 }
 
 export function CommandSearch({
-  onClose,
+  browse, onClose,
   onPlaySong,
   onOpenAlbum,
   onOpenArtist,
@@ -44,14 +45,20 @@ export function CommandSearch({
       return;
     }
     setLoading(true);
-    const timer = setTimeout(() => {
-      api
-        .searchLibrary(q)
-        .then(setResults)
-        .catch(() => setResults({ songs: [], albums: [], artists: [] }))
-        .finally(() => setLoading(false));
-    }, 180);
-    return () => clearTimeout(timer);
+    let active = true;
+    const timer = setTimeout(async () => {
+      const [remote, local] = await Promise.all([
+        api.searchLibrary(q).catch(() => ({songs:[], albums:[], artists:[]})),
+        api.listDownloads().catch(() => [])
+      ]);
+      if (!active) return;
+      const songs = local.map(t => t.song).filter(s =>
+        [s.title,s.album,s.artist].join(" ").toLowerCase().includes(q.toLowerCase()));
+      const ids = new Set(songs.map(s => s.id));
+      setResults({...remote,songs:[...songs,...remote.songs.filter(s => !ids.has(s.id))]});
+      setLoading(false);
+    },180);
+    return () => { active=false; clearTimeout(timer); };
   }, [query]);
 
   const hasResults =
@@ -79,7 +86,7 @@ export function CommandSearch({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar canciones, álbumes o artistas…"
-            className="flex-1 bg-transparent text-sm text-white placeholder:text-white/30 outline-none"
+            className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-white/30 outline-none"
           />
           <button
             onClick={onClose}
@@ -90,6 +97,10 @@ export function CommandSearch({
         </div>
 
         <div className="max-h-[60vh] overflow-y-auto p-3">
+          <div className="flex flex-wrap gap-4 break-all px-4 py-3 text-sm">
+            <button onClick={() => browse("downloads")}>Descargas</button>
+            <button onClick={() => browse("request",query.trim())}>{query.trim() ? "Pedir “"+query.trim()+"”" : "Pedir música"}</button>
+          </div>
           {!query.trim() ? (
             <div className="py-10 text-center text-xs text-white/35">
               Escribe para buscar instantáneamente en tu biblioteca Navidrome.
