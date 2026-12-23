@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
-  Check,
   CheckCircle2,
   Disc3,
   Download,
@@ -355,12 +354,8 @@ export function RequestView({ musicReqUrl, onJobCompleted }: RequestViewProps) {
           title="Ya está en tu biblioteca (clic para reemplazar)"
           className="shrink-0 flex items-center gap-1 rounded-xl border border-emerald-400/25 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:border-emerald-400/40 hover:bg-emerald-500/25 disabled:opacity-50"
         >
-          {isSubmitting ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Check className="h-3.5 w-3.5" />
-          )}
-          Ya está ✓
+          {isSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          <span>Ya está ✓</span>
         </button>
       );
     }
