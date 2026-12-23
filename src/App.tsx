@@ -6,6 +6,7 @@ import {
   Copy,
   Disc3,
   Download,
+  HardDrive,
   Heart,
   Home,
   Info,
@@ -30,6 +31,7 @@ import { CommandSearch } from "./components/CommandSearch";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
 import { DeleteServerModal } from "./components/DeleteServerModal";
+import { DownloadsView } from "./components/DownloadsView";
 import { LyricsOverlay } from "./components/LyricsOverlay";
 import { Onboarding } from "./components/Onboarding";
 import { PlayerBar } from "./components/PlayerBar";
@@ -705,6 +707,7 @@ export function App() {
     { id: "artists", label: "Artistas", icon: Mic },
     { id: "favorites", label: "Favoritos", icon: Heart },
     { id: "playlists", label: "Playlists", icon: ListMusic },
+    { id: "downloads", label: "Descargas", icon: HardDrive },
     { id: "request", label: "Pedir", icon: Download },
   ];
 
@@ -1279,6 +1282,32 @@ export function App() {
                     onJobCompleted={refreshLibraryAfterDownload}
                   />
                 )}
+                {view.type === "downloads" && (
+                  <DownloadsView
+                    downloadQuality={config?.downloadQuality || "mp3_320"}
+                    preferOffline={config?.preferOffline ?? true}
+                    onChangeDownloadQuality={(q) => {
+                      if (!config) return;
+                      const next = { ...config, downloadQuality: q };
+                      setConfig(next);
+                      api.updateSettings({
+                        streamingQuality: next.streamingQuality,
+                        lrclibEnabled: next.lrclibEnabled,
+                        scrobbleEnabled: next.scrobbleEnabled,
+                        musicReqUrl: next.musicReqUrl,
+                      }).catch(() => {});
+                    }}
+                    onTogglePreferOffline={(prefer) => {
+                      if (!config) return;
+                      setConfig({ ...config, preferOffline: prefer });
+                    }}
+                    onPlayQueue={(songs, idx) => api.playQueue(songs, idx)}
+                    onStreamFlacFromServer={(song) => {
+                      api.playQueue([song], 0);
+                      api.setQualityLive("original", true).catch(() => {});
+                    }}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1347,7 +1376,7 @@ export function App() {
         {[
           { id: "home", label: "Inicio", icon: Home, onClick: () => navigate({ type: "home" }) },
           { id: "albums", label: "Álbumes", icon: Disc3, onClick: () => navigate({ type: "albums" }) },
-          { id: "search", label: "Buscar", icon: Search, onClick: () => setShowSearch(true) },
+          { id: "downloads", label: "Descargas", icon: HardDrive, onClick: () => navigate({ type: "downloads" }) },
           { id: "request", label: "Pedir", icon: Download, onClick: () => navigate({ type: "request" }) },
           { id: "settings", label: "Ajustes", icon: Settings, onClick: () => setShowSettings(true) },
         ].map((tab) => {
@@ -1355,6 +1384,7 @@ export function App() {
           const active =
             (tab.id === "home" && view.type === "home") ||
             (tab.id === "albums" && (view.type === "albums" || view.type === "album")) ||
+            (tab.id === "downloads" && view.type === "downloads") ||
             (tab.id === "request" && view.type === "request");
           return (
             <button

@@ -358,6 +358,18 @@ impl SubsonicClient {
         Ok(())
     }
 
+    pub fn cover_art_url(&self, cover_id: &str, size: u32) -> String {
+        let mut params = self.auth_params();
+        params.push(("id".to_string(), cover_id.to_string()));
+        params.push(("size".to_string(), size.to_string()));
+        let query = params
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        format!("{}/rest/getCoverArt.view?{query}", self.auth.server_url)
+    }
+
     pub async fn fetch_cover_art(&self, cover_id: &str, size: u32) -> Result<(Vec<u8>, String), String> {
         let url = format!("{}/rest/getCoverArt.view", self.auth.server_url);
         let mut params = self.auth_params();

@@ -178,7 +178,7 @@ impl AudioEngine {
                             st.duration_secs = 0.0;
                             *track_start_offset = 0.0;
                             *track_play_instant = None;
-                            media.update_metadata(None);
+                            media.update_metadata(None, None);
                             emit_state(app, st);
                             return;
                         };
@@ -192,7 +192,11 @@ impl AudioEngine {
                         *track_start_offset = 0.0;
                         *track_play_instant = None;
                         *scrobbled_current = false;
-                        media.update_metadata(Some(&song));
+                        let cover_url = client
+                            .as_ref()
+                            .zip(song.cover_art.as_deref())
+                            .map(|(c, cid)| c.cover_art_url(cid, 512));
+                        media.update_metadata(Some(&song), cover_url.as_deref());
 
                         if let Some(s) = sink.as_ref() {
                             s.stop();
@@ -637,7 +641,7 @@ impl AudioEngine {
                                         pending_prefetch = None;
                                         track_play_instant = None;
                                         track_start_offset = 0.0;
-                                        media.update_metadata(None);
+                                        media.update_metadata(None, None);
                                         emit_state(&app, &st);
                                     }
                                     AudioCommand::UpdateSongStarred { song_id, starred } => {

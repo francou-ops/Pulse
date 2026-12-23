@@ -2,6 +2,14 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.17] - 2026-12-23
+
+### Nuevas funciones
+- **Pestaña `Descargas` conectada (macOS + Linux + Android):** añadida a la barra lateral de escritorio y a la barra inferior móvil, con selector de calidad offline (`Original (FLAC)`, `MP3 320`, `MP3 192`, `MP3 128`) y botón `FLAC` para reproducir desde el servidor.
+- **Portada en Now Playing (macOS + Linux):** `media.rs` y `audio.rs` ahora envían `cover_url` real a `souvlaki` desde `SubsonicClient::cover_art_url` para mostrar la carátula en la barra de sonido / Centro de Control.
+- **Pulse Connect (backend + API):** integrados los 4 endpoints del relay (`connect_post_state`, `connect_get_devices`, `connect_send_command`, `connect_poll_commands`).
+- **Portadas en Favoritos:** muestra la foto del álbum a la izquierda en lugar del número de pista.
+
 ## [v0.3.15] - 2026-12-23
 
 ### Correcciones

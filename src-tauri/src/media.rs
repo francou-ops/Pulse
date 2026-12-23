@@ -58,7 +58,7 @@ mod desktop {
             Self { controls }
         }
 
-        pub fn update_metadata(&mut self, song: Option<&Song>) {
+        pub fn update_metadata(&mut self, song: Option<&Song>, cover_url: Option<&str>) {
             let Some(controls) = self.controls.as_mut() else {
                 return;
             };
@@ -72,7 +72,7 @@ mod desktop {
                     } else {
                         None
                     },
-                    cover_url: None,
+                    cover_url,
                 });
             } else {
                 let _ = controls.set_playback(MediaPlayback::Stopped);
@@ -110,7 +110,7 @@ mod mobile {
             Self
         }
 
-        pub fn update_metadata(&mut self, _song: Option<&Song>) {}
+        pub fn update_metadata(&mut self, _song: Option<&Song>, _cover_url: Option<&str>) {}
 
         pub fn update_playback(&mut self, _is_playing: bool, _position_secs: f64) {}
     }
