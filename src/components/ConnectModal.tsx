@@ -1,19 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { Check, Laptop, Loader2, Pause, Play, Radio, RefreshCw, SkipBack, SkipForward, Smartphone, Tv, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import {
-  ArrowDownToLine,
-  Laptop,
-  Pause,
-  Play,
-  RefreshCw,
-  SkipBack,
-  SkipForward,
-  Smartphone,
-  Volume2,
-  X,
-} from "lucide-react";
 import { api } from "../api";
-import { formatDuration } from "../utils";
 
 export interface ConnectDevice {
   deviceId: string;
@@ -24,270 +12,165 @@ export interface ConnectDevice {
   artist?: string;
   isPlaying?: boolean;
   positionSec?: number;
+  updatedAt?: number;
   durationSec?: number;
-  volume?: number;
 }
 
-interface ConnectModalProps {
-  currentDeviceId: string;
+export function currentPosition(device: ConnectDevice) {
+  const elapsed = device.isPlaying && device.updatedAt
+    ? Math.min(8, Math.max(0, (Date.now() - device.updatedAt) / 1000))
+    : 0;
+  return Math.min(device.durationSec || Infinity, (device.positionSec ?? 0) + elapsed);
+}
+
+interface Props {
+  self: ConnectDevice;
+  output: ConnectDevice | null;
+  relayConfigured: boolean;
+  onSelect: (device: ConnectDevice) => Promise<void>;
+  onBringHere: (device: ConnectDevice) => Promise<void>;
+  onReceiver: (receiver: {id: string; name: string} | null) => void;
+  receiver: {id: string; name: string} | null;
   onClose: () => void;
-  onToast: (msg: string) => void;
-  onTransferHere?: (device: ConnectDevice) => void;
 }
 
-export function ConnectModal({
-  currentDeviceId,
-  onClose,
-  onToast,
-  onTransferHere,
-}: ConnectModalProps) {
-  const [lan, setLan] = useState<[string,string][]>([]);
-  const [busy, setBusy] = useState(false);
-  async function local(id?: string, action?: string) {
-    setBusy(true);
-    try {
-      if (id) {
-        await invoke("control_lan",{id,action});
-        onToast("Comando enviado a "+id);
-      } else {
-        const found = await invoke<[string,string][]>("discover_lan");
-        setLan(found);
-        if (!found.length) onToast("No se encontraron receptores en la red local");
-      }
-    } catch(err) { onToast(String(err)); }
-    finally { setBusy(false); }
-  }
-  const [devices, setDevices] = useState<ConnectDevice[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  async function refresh() {
-    setLoading(true);
-    try {
-      const list = await api.connectGetDevices();
-      setDevices(list as unknown as ConnectDevice[]);
-    } catch {
-      setDevices([]);
-    } finally {
-      setLoading(false);
+export function ConnectModal({ self, output, relayConfigured, onSelect, onBringHere, onReceiver, receiver, onClose }: Props) {
+  const [peers, setPeers] = useState<ConnectDevice[]>([]);
+  const [receivers, setReceivers] = useState<[string, string][]>([]);
+  const [scan, setScan] = useState<"idle" | "scanning" | "done">("idle");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [relayError, setRelayError] = useState(false);
+  const [scanError, setScanError] = useState("");
+  const [rename, setRename] = useState(false);
+  useEffect(() => {
+    if (!relayConfigured) return;
+    let active = true;
+    let pending = false;
+    async function refresh() {
+      if (pending) return;
+      pending = true;
+      try {
+        const list = await api.connectGetDevices() as unknown as ConnectDevice[];
+        if (active) { setPeers(list); setRelayError(false); }
+      } catch {
+        if (active) setRelayError(true);
+      } finally { pending = false; }
     }
+    void refresh();
+    const timer = window.setInterval(refresh, 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [relayConfigured]);
+
+  async function discover() {
+    setScanError("");
+    setScan("scanning");
+    try { setReceivers(await invoke<[string, string][]>("discover_lan")); }
+    catch (err) { setScanError(String(err)); }
+    finally { setScan("done"); }
   }
+
+  useEffect(() => { void discover(); }, []);
 
   useEffect(() => {
-    refresh();
-    const id = window.setInterval(refresh, 3500);
-    return () => window.clearInterval(id);
-  }, []);
+    function escape(event: KeyboardEvent) { if (event.key === "Escape") onClose(); }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [onClose]);
 
-  async function send(
-    targetDeviceId: string,
-    action: string,
-    extra?: { value?: number; songId?: string }
-  ) {
-    try {
-      await api.connectSendCommand({
-        targetDeviceId,
-        action,
-        ...(extra?.value !== undefined ? { value: extra.value } : {}),
-        ...(extra?.songId ? { songId: extra.songId } : {}),
-      });
-      if (action === "play" || action === "pause" || action === "next" || action === "prev") {
-        onToast(`Comando "${action}" enviado`);
-        window.setTimeout(refresh, 400);
-      }
-    } catch (err) {
-      onToast(typeof err === "string" ? err : String(err));
-    }
+  async function run(id: string, task: () => Promise<void>) {
+    setError("");
+    setBusy(id);
+    try { await task(); }
+    catch (err) { setError(String(err)); }
+    finally { setBusy(null); }
   }
-
+  const selected = peers.find(peer => peer.deviceId === output?.deviceId) ?? output;
+  const devices = [self, ...peers.filter(peer => peer.deviceId !== self.deviceId)];
+  const hasTrack = Boolean((selected ?? self).songId);
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="max-h-[90dvh] overflow-y-auto w-full max-w-md rounded-2xl border border-white/10 bg-[#12121A] p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold text-white">Pulse Connect</h2>
-            <p className="text-[11px] text-white/45">
-              Controla la reproducción entre tus dispositivos
-            </p>
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/65 backdrop-blur-sm md:items-center md:p-6" onClick={onClose}>
+      <section role="dialog" aria-modal="true" aria-label="Salida de audio" onClick={event => event.stopPropagation()}
+        className="w-full max-w-md max-h-[86dvh] overflow-y-auto overscroll-contain rounded-t-3xl border border-white/10 bg-[#15151F] px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:rounded-3xl">
+        <header className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Radio className="text-violet-300" size={20} />
+            <h2 className="text-lg font-semibold">Salida de audio</h2>
           </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={refresh}
-              className="rounded-lg p-1.5 text-white/60 hover:bg-white/10 hover:text-white"
-              title="Actualizar dispositivos"
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-white/60 hover:bg-white/10 hover:text-white"
-              title="Cerrar"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <button type="button" aria-label="Cerrar" onClick={onClose} className="rounded-full bg-white/5 p-2"><X size={18}/></button>
+        </header>
+        <div className="space-y-1.5">
+          {devices.map(device => {
+            const local = device.deviceId === self.deviceId;
+            const active = !receiver && device.deviceId === (selected?.deviceId ?? self.deviceId);
+            const Icon = device.platform === "android" ? Smartphone : Laptop;
+            return (
+              <div key={device.deviceId} className={`flex items-center gap-1 rounded-2xl ${active ? "bg-violet-400/15 ring-1 ring-inset ring-violet-300/25" : "hover:bg-white/5"}`}>
+                <button type="button" disabled={Boolean(busy) || active || (!hasTrack && !device.songId)} aria-pressed={active}
+                  onClick={() => void run(device.deviceId, () => onSelect(device))}
+                  className="flex min-w-0 flex-1 items-center gap-3 px-3 py-3 text-left">
+                  <Icon size={21} className={active ? "shrink-0 text-violet-300" : "shrink-0 text-white/55"} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{device.deviceName}</span>
+                    <span className="block truncate text-xs text-white/60">
+                      {active ? (device.isPlaying ? "Reproduciendo" : "Salida elegida") : local ? "Este dispositivo" : "Pulse disponible"}
+                      {device.title ? " · " + device.title : ""}
+                    </span>
+                  </span>
+                  {busy === device.deviceId ? <Loader2 className="animate-spin" size={16}/> : active ? <Check size={18} className="text-violet-300"/> : null}
+                </button>
+                {!local && device.songId && !active && !receiver && (
+                  <button type="button" disabled={Boolean(busy)} className="mr-2 shrink-0 p-2 text-xs text-violet-200"
+                    onClick={() => void run(device.deviceId, () => onBringHere(device))}>Traer aquí</button>
+                )}
+                {local && <button type="button" className="mr-2 p-2 text-xs text-violet-200" onClick={() => setRename(!rename)}>Nombre</button>}
+              </div>
+            );
+          })}
         </div>
-
-        <section className="mb-4 space-y-3 border-b border-white/10 pb-4 text-xs">
-          <button className="rounded-full bg-white/10 px-4 py-2" disabled={busy} onClick={() => local()}>
-            {busy ? "Conectando…" : "Buscar en red local · Chromecast y DLNA"}
-          </button>
-          {lan.map(([id,name]) => <div key={id}>
-            <div className="truncate text-white/70">{name} · {id}</div>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {Object.entries({Load:"Enviar canción",Play:"Reproducir",Pause:"Pausa",Stop:"Parar"}).map(([action,label]) =>
-                <button key={action} className="rounded-lg bg-white/10 p-2" disabled={busy}
-                  onClick={() => local(id,action)}>{label}</button>)}
-            </div>
+        {rename && <form className="mt-3 flex gap-2" onSubmit={event => {
+          event.preventDefault();
+          const name = String(new FormData(event.currentTarget).get("device")).trim();
+          if (name) {
+            localStorage.setItem("pulse_connect_name", name);
+            window.dispatchEvent(new Event("pulse-device-renamed"));
+            setRename(false);
+          }
+        }}>
+          <input name="device" required maxLength={40} defaultValue={self.deviceName} aria-label="Nombre del dispositivo" className="min-w-0 flex-1 rounded-lg bg-white/10 px-3 py-2"/>
+          <button type="submit" className="px-2 text-sm text-violet-200">Guardar</button>
+        </form>}
+        {selected && !receiver && <div className="mt-3 flex justify-center gap-3">
+          {([{ action: "prev", Icon: SkipBack, label: "Anterior" },
+            { action: selected.isPlaying ? "pause" : "play", Icon: selected.isPlaying ? Pause : Play, label: selected.isPlaying ? "Pausa" : "Reproducir" },
+            { action: "next", Icon: SkipForward, label: "Siguiente" }]).map(({ action, Icon, label }) =>
+            <button key={action} type="button" aria-label={label} disabled={Boolean(busy)} className="rounded-full bg-white/10 p-3"
+              onClick={() => void run("controls", () => api.connectSendCommand({targetDeviceId:selected.deviceId,action}))}><Icon size={18}/></button>)}
+        </div>}
+        {!relayConfigured && <p className="mt-3 text-xs text-white/60">Configura el mismo servicio music-req en tus dispositivos para elegir entre ellos.</p>}
+        {relayError && <p role="status" className="mt-3 text-xs text-amber-200">Pulse Connect no pudo consultar el servicio music-req.</p>}
+        <div className="mt-5 border-t border-white/10 pt-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold">TV y altavoces en tu red</h3>
+            <button type="button" aria-label="Buscar receptores" disabled={scan === "scanning"} onClick={() => void discover()} className="p-2 text-white/65">
+              <RefreshCw size={16} className={scan === "scanning" ? "animate-spin" : ""}/>
+            </button>
+          </div>
+          {scanError && <p role="alert" className="text-xs text-amber-200">{scanError}</p>}
+          {scan === "done" && !receivers.length && !scanError && <p className="mt-2 text-xs leading-relaxed text-white/60">No encontré receptores compatibles. Enciende la TV y conéctala a la misma red que Pulse.</p>}
+          {receivers.map(([id,name]) => <div key={id} className="flex items-center gap-2">
+            <button type="button" disabled={Boolean(busy) || !self.songId || receiver?.id === id} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/5"
+              onClick={() => void run(id, async () => { await invoke("control_lan",{id,action:"Load"}); onReceiver({id,name}); })}>
+              <Tv size={19} className="shrink-0 text-white/55"/>
+              <span className="min-w-0 flex-1 truncate text-sm">{name}</span>
+              <span className="text-xs text-white/55">{id.startsWith("Cast") ? "Google Cast" : "DLNA"}</span>
+            </button>
+            {receiver?.id === id && <button type="button" disabled={Boolean(busy)} className="p-2 text-xs text-violet-200"
+              onClick={() => void run(id, async () => { await invoke("control_lan",{id,action:"Stop"}); onReceiver(null); })}>Detener</button>}
           </div>)}
-        </section>
-        {devices.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/10 py-8 text-center text-xs text-white/50">
-            No hay dispositivos activos en Pulse Connect.
-            <div className="mt-1 text-white/35">
-              Configura la URL de music-req en Ajustes.
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {devices.map((d) => {
-              const isSelf = d.deviceId === currentDeviceId;
-              const Icon = d.platform?.toLowerCase().includes("android")
-                ? Smartphone
-                : Laptop;
-              const dur = d.durationSec || 0;
-              const pos = Math.min(d.positionSec || 0, dur || 0);
-              const vol = typeof d.volume === "number" ? d.volume : 0.8;
-
-              return (
-                <div
-                  key={d.deviceId}
-                  className={`rounded-xl border p-3.5 ${
-                    isSelf
-                      ? "border-rose-400/40 bg-rose-500/10"
-                      : "border-white/10 bg-white/[0.04]"
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        isSelf ? "bg-rose-500/20 text-rose-300" : "bg-white/10 text-white/75"
-                      }`}
-                    >
-                      <Icon className="h-4.5 w-4.5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-white">
-                        {d.deviceName}{" "}
-                        {isSelf && (
-                          <span className="ml-1 text-[10px] font-medium text-rose-300">
-                            (este dispositivo)
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate text-xs text-white/55">
-                        {d.title ? `${d.title} · ${d.artist || ""}` : "En espera"}
-                      </div>
-                    </div>
-                  </div>
-
-                  {!isSelf && (
-                    <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
-                      {/* Remote seek bar */}
-                      {dur > 0 && (
-                        <div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={dur}
-                            step={1}
-                            value={pos}
-                            onChange={(e) =>
-                              send(d.deviceId, "seek", { value: Number(e.target.value) })
-                            }
-                            className="w-full accent-white"
-                          />
-                          <div className="flex justify-between text-[10px] text-white/40 tabular-nums">
-                            <span>{formatDuration(Math.floor(pos))}</span>
-                            <span>{formatDuration(Math.floor(dur))}</span>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Controls + Volume + Transfer */}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => send(d.deviceId, "prev")}
-                            className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
-                          >
-                            <SkipBack className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => send(d.deviceId, d.isPlaying ? "pause" : "play")}
-                            className="rounded-lg bg-white p-1.5 text-[#0B0B0F]"
-                          >
-                            {d.isPlaying ? (
-                              <Pause className="h-3.5 w-3.5 fill-current" />
-                            ) : (
-                              <Play className="h-3.5 w-3.5 fill-current" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => send(d.deviceId, "next")}
-                            className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
-                          >
-                            <SkipForward className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <Volume2 className="h-3.5 w-3.5 text-white/50" />
-                          <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.05}
-                            value={vol}
-                            onChange={(e) =>
-                              send(d.deviceId, "volume", { value: Number(e.target.value) })
-                            }
-                            className="w-20 accent-white"
-                          />
-                        </div>
-
-                        {d.songId && onTransferHere && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onTransferHere(d);
-                              onClose();
-                            }}
-                            className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-white/80 hover:bg-white/15"
-                          >
-                            <ArrowDownToLine className="h-3 w-3" />
-                            Traer aquí
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        </div>
+        {error && <p role="alert" className="mt-3 rounded-xl bg-rose-400/10 p-3 text-xs text-rose-200">{error}</p>}
+      </section>
     </div>
   );
 }

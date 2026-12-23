@@ -4,7 +4,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent};
 use reqwest::{Client, Url};
 use rust_cast::{
     channels::{
-        media::{Media, StreamType},
+        media::{LoadOptions, Media, StreamType},
         receiver::CastDeviceApp,
     },
     CastDevice,
@@ -60,10 +60,17 @@ fn discover() -> Vec<Device> {
     let mut locations = HashMap::new();
     if let Some(socket) = socket {
         let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
-        let _=socket.send_to(b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n","239.255.255.250:1900");
+        for target in [
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "ssdp:all",
+        ] {
+            let query = format!("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {target}\r\n\r\n");
+            let _ = socket.send_to(query.as_bytes(), "239.255.255.250:1900");
+        }
         let start = Instant::now();
         let mut buf = [0; 8192];
-        while start.elapsed() < Duration::from_secs(3) && locations.len() < 24 {
+        while start.elapsed() < Duration::from_secs(5) {
             let Ok((n, addr)) = socket.recv_from(&mut buf) else {
                 continue;
             };
@@ -75,7 +82,9 @@ fn discover() -> Vec<Device> {
                     if k.eq_ignore_ascii_case("location") {
                         if let Ok(url) = Url::parse(v.trim()) {
                             if local_url(&url, ip) {
-                                locations.insert(ip, url);
+                                if locations.len() < 24 {
+                                    locations.insert((ip, url.clone()), ());
+                                }
                             }
                         }
                     }
@@ -87,7 +96,7 @@ fn discover() -> Vec<Device> {
         while let Ok(event) = events.try_recv() {
             if let ServiceEvent::ServiceResolved(info) = event {
                 for ip in info.get_addresses_v4() {
-                    if ip.is_private() && info.get_port() == 8009 {
+                    if ip.is_private() && info.get_port() != 0 {
                         devices.push(Device {
                             ip: *ip,
                             name: info
@@ -106,7 +115,7 @@ fn discover() -> Vec<Device> {
     }
     tauri::async_runtime::block_on(async {
         let mut tasks = tokio::task::JoinSet::new();
-        for (ip, url) in locations {
+        for ((ip, url), ()) in locations {
             tasks.spawn(async move {
                 let mut response = http().ok()?.get(url.clone()).send().await.ok()?;
                 let mut bytes = Vec::new();
@@ -260,7 +269,13 @@ fn byte_range(range: Option<&str>, size: usize) -> Option<(usize, usize)> {
     (start <= end).then_some((start, end))
 }
 
-fn cast(ip: Ipv4Addr, port: u16, action: String, url: Option<String>) -> Result<(), String> {
+fn cast(
+    ip: Ipv4Addr,
+    port: u16,
+    action: String,
+    url: Option<String>,
+    position: f64,
+) -> Result<(), String> {
     let device =
         CastDevice::connect_without_host_verification(ip.to_string(), port).map_err(message)?;
     device.connection.connect("receiver-0").map_err(message)?;
@@ -275,7 +290,7 @@ fn cast(ip: Ipv4Addr, port: u16, action: String, url: Option<String>) -> Result<
             .map_err(message)?;
         device
             .media
-            .load(
+            .load_with_opts(
                 app.transport_id,
                 app.session_id,
                 &Media {
@@ -284,6 +299,10 @@ fn cast(ip: Ipv4Addr, port: u16, action: String, url: Option<String>) -> Result<
                     content_type: "audio/mpeg".into(),
                     metadata: None,
                     duration: None,
+                },
+                LoadOptions {
+                    current_time: position,
+                    autoplay: true,
                 },
             )
             .map_err(message)?;
@@ -354,11 +373,12 @@ pub async fn control_lan(
         .ok_or("Busca dispositivos nuevamente")?;
     let load = action == "Load";
     let stop = action == "Stop";
+    let playback = state.audio.snapshot();
+    let position = playback.position_secs.max(0.0);
     let url = if load {
-        let song = state
-            .audio
-            .snapshot()
+        let song = playback
             .current_song
+            .as_ref()
             .ok_or("Selecciona una canción")?;
         let bytes = get_client(&state)?
             .fetch_audio_bytes(&song.id, &StreamingQuality::Mp3_320)
@@ -369,7 +389,7 @@ pub async fn control_lan(
     };
     match device.target {
         Target::Cast(port) => {
-            tokio::task::spawn_blocking(move || cast(device.ip, port, action, url))
+            tokio::task::spawn_blocking(move || cast(device.ip, port, action, url, position))
                 .await
                 .map_err(message)??
         }
@@ -381,6 +401,21 @@ pub async fn control_lan(
                     &format!("<CurrentURI>{url}</CurrentURI><CurrentURIMetaData/>"),
                 )
                 .await?;
+                let seconds = position as u64;
+                if seconds > 0 {
+                    let target = format!(
+                        "{:02}:{:02}:{:02}",
+                        seconds / 3600,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    );
+                    let _ = soap(
+                        endpoint.clone(),
+                        "Seek",
+                        &format!("<Unit>REL_TIME</Unit><Target>{target}</Target>"),
+                    )
+                    .await;
+                }
             }
             if load || action == "Play" {
                 soap(endpoint, "Play", "<Speed>1</Speed>").await?;
@@ -389,7 +424,10 @@ pub async fn control_lan(
             }
         }
     }
-    if load {
+    if load
+        && state.audio.snapshot().current_song.as_ref().map(|s| &s.id)
+            == playback.current_song.as_ref().map(|s| &s.id)
+    {
         state.audio.send(AudioCommand::Pause);
     }
     if stop {

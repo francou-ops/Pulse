@@ -11,6 +11,9 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             std::thread::spawn(move || {
                 let mut last = String::new();
                 let mut last_queue = Vec::new();
+                let mut last_downloads = Vec::new();
+                let mut downloads = Vec::new();
+                let mut last_scan = std::time::Instant::now() - Duration::from_secs(10);
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
                     let Some(state) = app.try_state::<AppState>() else {
@@ -22,14 +25,20 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                         .as_ref()
                         .map(|s| s.id.clone())
                         .unwrap_or_default();
-                    if id.is_empty() && last.is_empty() && pb.queue.is_empty() {
-                        continue;
-                    }
                     let mut data = json!({
                         "id": id, "playing":pb.is_playing, "loading":pb.is_loading,
                         "position": (pb.position_secs*1000.) as i64,
                         "duration": (pb.duration_secs*1000.) as i64
                     });
+                    if last_scan.elapsed() >= Duration::from_secs(5) {
+                        downloads = get_client(&state).map(|client| client.downloads.list()).unwrap_or_default();
+                        last_scan = std::time::Instant::now();
+                    }
+                    let download_ids: Vec<_> = downloads.iter().take(100).map(|t| t.song.id.clone()).collect();
+                    if download_ids != last_downloads {
+                        data["downloads"] = json!(downloads.iter().take(100).map(|t|
+                            json!({"id":t.song.id,"title":t.song.title,"artist":t.song.artist})).collect::<Vec<_>>());
+                    }
                     if id != last {
                         if let Some(song) = pb.current_song {
                             data["title"] = json!(song.title);
@@ -65,6 +74,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                     };
                     last = id;
                     last_queue = ids;
+                    last_downloads = download_ids;
                     match reply["command"].as_str().unwrap_or_default() {
                         "play" => state.audio.send(AudioCommand::Resume),
                         "pause" => state.audio.send(AudioCommand::Pause),
@@ -73,6 +83,14 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                         "seek" => {
                             if let Some(ms) = reply["value"].as_u64() {
                                 state.audio.send(AudioCommand::Seek(ms as f64 / 1000.));
+                            }
+                        }
+                        "offline" => {
+                            let songs: Vec<_> = downloads.iter().take(100).map(|t| t.song.clone()).collect();
+                            if let Some(start_index) = songs.iter().position(|song| Some(song.id.as_str()) == reply["value"].as_str()) {
+                                state.audio.send(AudioCommand::PlayQueue {
+                                    songs, start_index, position: None, original: false, paused: false,
+                                });
                             }
                         }
                         "select" => {
