@@ -2,13 +2,19 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronLeft,
+  Copy,
   Disc3,
   Download,
   Heart,
   Home,
+  Info,
+  ListEnd,
   ListMusic,
+  ListPlus,
   Loader2,
   Mic,
+  Mic2,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -19,6 +25,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { CommandSearch } from "./components/CommandSearch";
+import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
 import { LyricsOverlay } from "./components/LyricsOverlay";
 import { Onboarding } from "./components/Onboarding";
@@ -26,6 +33,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { RequestView } from "./components/RequestView";
 import { SettingsModal } from "./components/SettingsModal";
+import { SongInfoModal } from "./components/SongInfoModal";
 import { SongRow } from "./components/SongRow";
 import type {
   Album,
@@ -99,6 +107,43 @@ export function App() {
   const [viewLoading, setViewLoading] = useState(false);
   const [viewError, setViewError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    kind: "song" | "album";
+    song?: Song;
+    album?: Album;
+  } | null>(null);
+  const [infoSong, setInfoSong] = useState<Song | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 2200);
+  }, []);
+
+  const copyText = useCallback(
+    async (text: string, label: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(label);
+      } catch {
+        showToast("No se pudo copiar");
+      }
+    },
+    [showToast]
+  );
+
+  const openSongMenu = useCallback((song: Song, x: number, y: number) => {
+    setContextMenu({ x, y, kind: "song", song });
+  }, []);
+
+  const openAlbumMenu = useCallback((album: Album, x: number, y: number) => {
+    setContextMenu({ x, y, kind: "album", album });
+  }, []);
 
   const applyAccent = useCallback((rgb: string) => {
     document.documentElement.style.setProperty("--accent-rgb", rgb);
@@ -293,6 +338,231 @@ export function App() {
     } catch {
       // Ignore transient network errors
     }
+  }
+
+  async function handleToggleStarAlbum(album: Album) {
+    const nextStar = !album.starred;
+    try {
+      await api.toggleStar(album.id, "album", nextStar);
+      setAlbums((prev) =>
+        prev.map((a) => (a.id === album.id ? { ...a, starred: nextStar } : a))
+      );
+      if (albumDetail && albumDetail.album.id === album.id) {
+        setAlbumDetail({
+          ...albumDetail,
+          album: { ...albumDetail.album, starred: nextStar },
+        });
+      }
+      if (artistDetail) {
+        setArtistDetail({
+          ...artistDetail,
+          albums: artistDetail.albums.map((a) =>
+            a.id === album.id ? { ...a, starred: nextStar } : a
+          ),
+        });
+      }
+      if (home) {
+        const upd = (list: Album[]) =>
+          list.map((a) => (a.id === album.id ? { ...a, starred: nextStar } : a));
+        setHome({
+          recent: upd(home.recent),
+          newest: upd(home.newest),
+          frequent: upd(home.frequent),
+        });
+      }
+      showToast(nextStar ? "Álbum añadido a favoritos" : "Álbum quitado de favoritos");
+    } catch {
+      showToast("Error actualizando favoritos");
+    }
+  }
+
+  async function resolveAlbumSongs(album: Album): Promise<Song[]> {
+    if (albumDetail && albumDetail.album.id === album.id && albumDetail.songs.length > 0) {
+      return albumDetail.songs;
+    }
+    const detail = await api.getAlbum(album.id);
+    return detail.songs;
+  }
+
+  async function getContextSongIds(): Promise<string[]> {
+    if (!contextMenu) return [];
+    if (contextMenu.kind === "song" && contextMenu.song) {
+      return [contextMenu.song.id];
+    }
+    if (contextMenu.kind === "album" && contextMenu.album) {
+      const songs = await resolveAlbumSongs(contextMenu.album);
+      return songs.map((s) => s.id);
+    }
+    return [];
+  }
+
+  function buildContextMenuItems(): ContextMenuItem[] {
+    if (!contextMenu) return [];
+    if (contextMenu.kind === "song" && contextMenu.song) {
+      const song = contextMenu.song;
+      return [
+        {
+          id: "play",
+          label: "Reproducir ahora",
+          icon: <Play className="h-3.5 w-3.5 fill-current" />,
+          onClick: () => api.playQueue([song], 0),
+        },
+        {
+          id: "play-next",
+          label: "Reproducir siguiente",
+          icon: <ListEnd className="h-3.5 w-3.5" />,
+          onClick: () => {
+            api.playNextSongs([song]);
+            showToast("Se reproducirá a continuación");
+          },
+        },
+        {
+          id: "enqueue",
+          label: "Añadir a la cola",
+          icon: <ListPlus className="h-3.5 w-3.5" />,
+          onClick: () => {
+            api.enqueueSong(song);
+            showToast("Añadida a la cola");
+          },
+        },
+        {
+          id: "playlist",
+          label: "Añadir a playlist…",
+          icon: <ListMusic className="h-3.5 w-3.5" />,
+          submenu: "playlist",
+          dividerBefore: true,
+        },
+        {
+          id: "star",
+          label: song.starred ? "Quitar de favoritos" : "Añadir a favoritos",
+          icon: (
+            <Heart
+              className={`h-3.5 w-3.5 ${song.starred ? "fill-pink-400 text-pink-400" : ""}`}
+            />
+          ),
+          onClick: () => handleToggleStarSong(song),
+        },
+        {
+          id: "goto-album",
+          label: "Ir al álbum",
+          icon: <Disc3 className="h-3.5 w-3.5" />,
+          disabled: !song.albumId,
+          dividerBefore: true,
+          onClick: () => song.albumId && navigate({ type: "album", id: song.albumId }),
+        },
+        {
+          id: "goto-artist",
+          label: "Ir al artista",
+          icon: <Mic className="h-3.5 w-3.5" />,
+          disabled: !song.artistId,
+          onClick: () => song.artistId && navigate({ type: "artist", id: song.artistId }),
+        },
+        {
+          id: "lyrics",
+          label: "Ver letras",
+          icon: <Mic2 className="h-3.5 w-3.5" />,
+          onClick: () => {
+            if (playback.currentSong?.id !== song.id) {
+              api.playQueue([song], 0);
+            }
+            setShowLyrics(true);
+          },
+        },
+        {
+          id: "copy",
+          label: "Copiar Artista - Título",
+          icon: <Copy className="h-3.5 w-3.5" />,
+          dividerBefore: true,
+          onClick: () =>
+            copyText(`${song.artist} - ${song.title}`, "Copiado al portapapeles"),
+        },
+        {
+          id: "info",
+          label: "Info de audio",
+          icon: <Info className="h-3.5 w-3.5" />,
+          onClick: () => setInfoSong(song),
+        },
+      ];
+    }
+
+    if (contextMenu.kind === "album" && contextMenu.album) {
+      const album = contextMenu.album;
+      return [
+        {
+          id: "play-album",
+          label: "Reproducir álbum",
+          icon: <Play className="h-3.5 w-3.5 fill-current" />,
+          onClick: () => handlePlayAlbum(album.id),
+        },
+        {
+          id: "shuffle-album",
+          label: "Reproducir en aleatorio",
+          icon: <Shuffle className="h-3.5 w-3.5" />,
+          onClick: async () => {
+            const songs = await resolveAlbumSongs(album);
+            if (songs.length === 0) return;
+            api.setShuffle(true);
+            api.playQueue(songs, Math.floor(Math.random() * songs.length));
+          },
+        },
+        {
+          id: "play-next-album",
+          label: "Reproducir siguiente",
+          icon: <ListEnd className="h-3.5 w-3.5" />,
+          onClick: async () => {
+            const songs = await resolveAlbumSongs(album);
+            if (songs.length === 0) return;
+            api.playNextSongs(songs);
+            showToast(`"${album.name}" se reproducirá a continuación`);
+          },
+        },
+        {
+          id: "enqueue-album",
+          label: "Añadir álbum a la cola",
+          icon: <ListPlus className="h-3.5 w-3.5" />,
+          onClick: async () => {
+            const songs = await resolveAlbumSongs(album);
+            if (songs.length === 0) return;
+            api.enqueueSongs(songs);
+            showToast(`"${album.name}" añadido a la cola`);
+          },
+        },
+        {
+          id: "playlist-album",
+          label: "Añadir álbum a playlist…",
+          icon: <ListMusic className="h-3.5 w-3.5" />,
+          submenu: "playlist",
+          dividerBefore: true,
+        },
+        {
+          id: "star-album",
+          label: album.starred ? "Quitar de favoritos" : "Añadir a favoritos",
+          icon: (
+            <Heart
+              className={`h-3.5 w-3.5 ${album.starred ? "fill-pink-400 text-pink-400" : ""}`}
+            />
+          ),
+          onClick: () => handleToggleStarAlbum(album),
+        },
+        {
+          id: "goto-artist-album",
+          label: "Ir al artista",
+          icon: <Mic className="h-3.5 w-3.5" />,
+          disabled: !album.artistId,
+          dividerBefore: true,
+          onClick: () => album.artistId && navigate({ type: "artist", id: album.artistId }),
+        },
+        {
+          id: "copy-album",
+          label: "Copiar Artista - Álbum",
+          icon: <Copy className="h-3.5 w-3.5" />,
+          onClick: () =>
+            copyText(`${album.artist} - ${album.name}`, "Copiado al portapapeles"),
+        },
+      ];
+    }
+
+    return [];
   }
 
   async function handleLogout() {
@@ -529,6 +799,7 @@ export function App() {
                         albums={home.recent}
                         onOpen={(id) => navigate({ type: "album", id })}
                         onPlay={handlePlayAlbum}
+                        onOpenMenu={openAlbumMenu}
                       />
                     )}
                     {home.newest.length > 0 && (
@@ -537,6 +808,7 @@ export function App() {
                         albums={home.newest}
                         onOpen={(id) => navigate({ type: "album", id })}
                         onPlay={handlePlayAlbum}
+                        onOpenMenu={openAlbumMenu}
                       />
                     )}
                     {home.frequent.length > 0 && (
@@ -545,6 +817,7 @@ export function App() {
                         albums={home.frequent}
                         onOpen={(id) => navigate({ type: "album", id })}
                         onPlay={handlePlayAlbum}
+                        onOpenMenu={openAlbumMenu}
                       />
                     )}
                   </div>
@@ -564,6 +837,7 @@ export function App() {
                             navigate({ type: "album", id: album.id })
                           }
                           onPlay={() => handlePlayAlbum(album.id)}
+                          onOpenMenu={openAlbumMenu}
                         />
                       ))}
                     </div>
@@ -572,13 +846,18 @@ export function App() {
 
                 {view.type === "album" && albumDetail && (
                   <div className="space-y-7">
-                    <div className="flex flex-col sm:flex-row items-start sm:items-end gap-7 pt-2">
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openAlbumMenu(albumDetail.album, e.clientX, e.clientY);
+                      }}
+                      className="flex flex-col sm:flex-row items-start sm:items-end gap-7 pt-2"
+                    >
                       <CoverArt
                         coverId={albumDetail.album.coverArt}
                         alt={albumDetail.album.name}
                         size={600}
                         rounded="rounded-2xl"
-                        onAccent={applyAccent}
                         className="h-48 w-48 sm:h-52 sm:w-52 shrink-0 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.75)] ring-1 ring-white/10"
                       />
                       <div className="min-w-0 flex-1 space-y-2">
@@ -634,6 +913,16 @@ export function App() {
                             <Shuffle className="h-4 w-4" />
                             Aleatorio
                           </button>
+                          <button
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              openAlbumMenu(albumDetail.album, rect.left, rect.bottom + 6);
+                            }}
+                            title="Más opciones"
+                            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -649,6 +938,7 @@ export function App() {
                           onPlay={() => api.playQueue(albumDetail.songs, idx)}
                           onToggleStar={handleToggleStarSong}
                           onEnqueue={(s) => api.enqueueSong(s)}
+                          onOpenMenu={openSongMenu}
                         />
                       ))}
                     </div>
@@ -697,7 +987,6 @@ export function App() {
                         alt={artistDetail.artist.name}
                         size={420}
                         rounded="rounded-full"
-                        onAccent={applyAccent}
                         className="h-36 w-36 shrink-0 shadow-2xl ring-1 ring-white/10"
                       />
                       <div>
@@ -721,6 +1010,7 @@ export function App() {
                       albums={artistDetail.albums}
                       onOpen={(id) => navigate({ type: "album", id })}
                       onPlay={handlePlayAlbum}
+                      onOpenMenu={openAlbumMenu}
                     />
                   </div>
                 )}
@@ -764,6 +1054,7 @@ export function App() {
                             onPlay={() => api.playQueue(starred.songs, idx)}
                             onToggleStar={handleToggleStarSong}
                             onEnqueue={(s) => api.enqueueSong(s)}
+                            onOpenMenu={openSongMenu}
                           />
                         ))}
                       </div>
@@ -793,7 +1084,7 @@ export function App() {
                             <CoverArt
                               coverId={pl.coverArt}
                               alt={pl.name}
-                              size={360}
+                              size={260}
                               rounded="rounded-xl"
                               className="aspect-square w-full shadow-lg"
                             />
@@ -818,7 +1109,6 @@ export function App() {
                         alt={playlistDetail.playlist.name}
                         size={480}
                         rounded="rounded-2xl"
-                        onAccent={applyAccent}
                         className="h-44 w-44 shrink-0 shadow-2xl ring-1 ring-white/10"
                       />
                       <div className="space-y-2">
@@ -866,6 +1156,7 @@ export function App() {
                           }
                           onToggleStar={handleToggleStarSong}
                           onEnqueue={(s) => api.enqueueSong(s)}
+                          onOpenMenu={openSongMenu}
                         />
                       ))}
                     </div>
@@ -945,6 +1236,50 @@ export function App() {
           onClose={() => setShowSettings(false)}
         />
       )}
+
+      {/* Context Menu (... / right-click) */}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={buildContextMenuItems()}
+          playlists={playlists}
+          onLoadPlaylists={async () => {
+            const list = await api.getPlaylists();
+            setPlaylists(list);
+            return list;
+          }}
+          onSelectPlaylist={async (playlistId) => {
+            const ids = await getContextSongIds();
+            if (ids.length === 0) return;
+            await api.addToPlaylist(playlistId, ids);
+            showToast(
+              ids.length === 1
+                ? "Canción añadida a la playlist"
+                : `${ids.length} canciones añadidas a la playlist`
+            );
+          }}
+          onCreatePlaylist={async (name) => {
+            const ids = await getContextSongIds();
+            const pl = await api.createPlaylist(name, ids);
+            setPlaylists((prev) => [...prev, pl]);
+            showToast(`Playlist "${pl.name}" creada`);
+          }}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* Song Audio Info Modal */}
+      {infoSong && (
+        <SongInfoModal song={infoSong} onClose={() => setInfoSong(null)} />
+      )}
+
+      {/* Subtle Toast Feedback */}
+      {toast && (
+        <div className="pointer-events-none fixed bottom-[94px] left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-[#1B1B26]/95 px-4 py-1.5 text-xs font-medium text-white shadow-xl backdrop-blur-xl animate-fade-in">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
@@ -954,11 +1289,13 @@ function AlbumSection({
   albums,
   onOpen,
   onPlay,
+  onOpenMenu,
 }: {
   title: string;
   albums: Album[];
   onOpen: (id: string) => void;
   onPlay: (id: string) => void;
+  onOpenMenu: (album: Album, x: number, y: number) => void;
 }) {
   return (
     <section className="space-y-4">
@@ -972,6 +1309,7 @@ function AlbumSection({
             album={album}
             onOpen={() => onOpen(album.id)}
             onPlay={() => onPlay(album.id)}
+            onOpenMenu={onOpenMenu}
           />
         ))}
       </div>
@@ -983,14 +1321,20 @@ function AlbumCard({
   album,
   onOpen,
   onPlay,
+  onOpenMenu,
 }: {
   album: Album;
   onOpen: () => void;
   onPlay: () => void;
+  onOpenMenu: (album: Album, x: number, y: number) => void;
 }) {
   return (
     <div
       onClick={onOpen}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onOpenMenu(album, e.clientX, e.clientY);
+      }}
       className="group cursor-pointer rounded-2xl p-2 transition-colors hover:bg-white/[0.05]"
     >
       <div className="relative aspect-square w-full overflow-hidden rounded-xl shadow-[0_10px_28px_-10px_rgba(0,0,0,0.7)]">
@@ -1001,6 +1345,17 @@ function AlbumCard({
           rounded="rounded-xl"
           className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
         />
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            onOpenMenu(album, rect.right - 8, rect.bottom + 4);
+          }}
+          title="Más opciones"
+          className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white/85 opacity-0 backdrop-blur-md transition hover:bg-black/75 hover:text-white group-hover:opacity-100"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
         <button
           onClick={(e) => {
             e.stopPropagation();

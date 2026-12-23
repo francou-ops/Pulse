@@ -121,6 +121,12 @@ export const api = {
   playQueueIndex: (index: number) =>
     invoke<void>("play_queue_index", { index }),
   enqueueSong: (song: Song) => invoke<void>("enqueue_song", { song }),
+  enqueueSongs: (songs: Song[]) => invoke<void>("enqueue_songs", { songs }),
+  playNextSongs: (songs: Song[]) => invoke<void>("play_next_songs", { songs }),
+  addToPlaylist: (playlistId: string, songIds: string[]) =>
+    invoke<void>("add_to_playlist", { playlistId, songIds }),
+  createPlaylist: (name: string, songIds: string[]) =>
+    invoke<Playlist>("create_playlist", { name, songIds }),
   togglePause: () => invoke<void>("toggle_pause"),
   nextTrack: () => invoke<void>("next_track"),
   prevTrack: () => invoke<void>("prev_track"),

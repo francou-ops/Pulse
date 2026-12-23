@@ -226,6 +226,38 @@ impl SubsonicClient {
         Ok(PlaylistDetail { playlist, songs })
     }
 
+    pub async fn add_songs_to_playlist(
+        &self,
+        playlist_id: &str,
+        song_ids: &[String],
+    ) -> Result<(), String> {
+        let mut params: Vec<(&str, &str)> = vec![("playlistId", playlist_id)];
+        for id in song_ids {
+            params.push(("songIdToAdd", id.as_str()));
+        }
+        let _ = self.get_json("updatePlaylist.view", &params).await?;
+        Ok(())
+    }
+
+    pub async fn create_playlist(
+        &self,
+        name: &str,
+        song_ids: &[String],
+    ) -> Result<Playlist, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("El nombre de la playlist no puede estar vacío".to_string());
+        }
+        let mut params: Vec<(&str, &str)> = vec![("name", trimmed)];
+        for id in song_ids {
+            params.push(("songId", id.as_str()));
+        }
+        let root = self.get_json("createPlaylist.view", &params).await?;
+        root.get("playlist")
+            .and_then(parse_playlist)
+            .ok_or_else(|| "Playlist creada pero respuesta inválida del servidor".to_string())
+    }
+
     pub async fn get_starred(&self) -> Result<StarredData, String> {
         let root = self.get_json("getStarred2.view", &[]).await?;
         let starred = root.get("starred2");

@@ -357,6 +357,36 @@ fn enqueue_song(song: Song, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn enqueue_songs(songs: Vec<Song>, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::EnqueueMany(songs));
+}
+
+#[tauri::command]
+fn play_next_songs(songs: Vec<Song>, state: State<'_, AppState>) {
+    state.audio.send(AudioCommand::PlayNextMany(songs));
+}
+
+#[tauri::command]
+async fn add_to_playlist(
+    playlist_id: String,
+    song_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    get_client(&state)?
+        .add_songs_to_playlist(&playlist_id, &song_ids)
+        .await
+}
+
+#[tauri::command]
+async fn create_playlist(
+    name: String,
+    song_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Playlist, String> {
+    get_client(&state)?.create_playlist(&name, &song_ids).await
+}
+
+#[tauri::command]
 fn toggle_pause(state: State<'_, AppState>) {
     state.audio.send(AudioCommand::TogglePause);
 }
@@ -520,6 +550,10 @@ pub fn run() {
             play_queue,
             play_queue_index,
             enqueue_song,
+            enqueue_songs,
+            play_next_songs,
+            add_to_playlist,
+            create_playlist,
             toggle_pause,
             next_track,
             prev_track,

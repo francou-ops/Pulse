@@ -1,4 +1,4 @@
-import { Heart, ListPlus, Pause, Play } from "lucide-react";
+import { Heart, ListPlus, MoreHorizontal, Pause, Play } from "lucide-react";
 import type { Song } from "../types";
 import { formatDuration } from "../utils";
 
@@ -10,6 +10,7 @@ interface SongRowProps {
   onPlay: () => void;
   onToggleStar: (song: Song) => void;
   onEnqueue: (song: Song) => void;
+  onOpenMenu?: (song: Song, x: number, y: number) => void;
   showArtist?: boolean;
 }
 
@@ -21,12 +22,18 @@ export function SongRow({
   onPlay,
   onToggleStar,
   onEnqueue,
+  onOpenMenu,
   showArtist = false,
 }: SongRowProps) {
   return (
     <div
       onDoubleClick={onPlay}
-      className={`group grid grid-cols-[36px_minmax(0,1fr)_auto_auto_54px] items-center gap-3 rounded-xl px-3 py-2 text-sm transition-colors ${
+      onContextMenu={(e) => {
+        if (!onOpenMenu) return;
+        e.preventDefault();
+        onOpenMenu(song, e.clientX, e.clientY);
+      }}
+      className={`group grid grid-cols-[36px_minmax(0,1fr)_auto_auto_auto_54px] items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors ${
         isCurrent
           ? "bg-white/[0.08] text-white"
           : "text-white/80 hover:bg-white/[0.05]"
@@ -88,7 +95,7 @@ export function SongRow({
         )}
       </div>
 
-      {/* Add to queue */}
+      {/* Add to queue (kept inline on hover) */}
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -100,7 +107,7 @@ export function SongRow({
         <ListPlus className="h-4 w-4" />
       </button>
 
-      {/* Favorite */}
+      {/* Favorite (kept inline on hover) */}
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -115,6 +122,23 @@ export function SongRow({
       >
         <Heart className={`h-4 w-4 ${song.starred ? "fill-current" : ""}`} />
       </button>
+
+      {/* More (...) context menu button */}
+      {onOpenMenu ? (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            onOpenMenu(song, rect.right - 8, rect.bottom + 4);
+          }}
+          title="Más opciones"
+          className="opacity-0 group-hover:opacity-100 rounded-lg p-1.5 text-white/45 transition hover:bg-white/10 hover:text-white"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      ) : (
+        <div className="w-7" />
+      )}
 
       {/* Duration */}
       <div className="text-right text-xs tabular-nums text-white/40">

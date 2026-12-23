@@ -26,6 +26,8 @@ pub enum AudioCommand {
     PlayQueue { songs: Vec<Song>, start_index: usize },
     PlayQueueIndex(usize),
     Enqueue(Song),
+    EnqueueMany(Vec<Song>),
+    PlayNextMany(Vec<Song>),
     TogglePause,
     Pause,
     Resume,
@@ -329,6 +331,37 @@ impl AudioEngine {
                                     AudioCommand::Enqueue(song) => {
                                         st.queue.push(song);
                                         emit_state(&app, &st);
+                                    }
+                                    AudioCommand::EnqueueMany(songs) => {
+                                        if !songs.is_empty() {
+                                            st.queue.extend(songs);
+                                            emit_state(&app, &st);
+                                        }
+                                    }
+                                    AudioCommand::PlayNextMany(songs) => {
+                                        if !songs.is_empty() {
+                                            if st.queue.is_empty() {
+                                                st.queue = songs;
+                                                st.queue_index = 0;
+                                                prefetched = None;
+                                                pending_prefetch = None;
+                                                start_loading_current(
+                                                    &mut st, &client, &quality, &mut load_generation,
+                                                    &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
+                                                    &mut current_bytes, &mut track_start_offset,
+                                                    &mut track_play_instant, &mut scrobbled_current,
+                                                    &mut media, scrobble_enabled, &app, &rt,
+                                                );
+                                            } else {
+                                                let insert_at = (st.queue_index + 1).min(st.queue.len());
+                                                for (offset, song) in songs.into_iter().enumerate() {
+                                                    st.queue.insert(insert_at + offset, song);
+                                                }
+                                                prefetched = None;
+                                                pending_prefetch = None;
+                                                emit_state(&app, &st);
+                                            }
+                                        }
                                     }
                                     AudioCommand::TogglePause => {
                                         if st.is_playing {
