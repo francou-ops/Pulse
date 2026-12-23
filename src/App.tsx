@@ -28,11 +28,13 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { CommandSearch } from "./components/CommandSearch";
+import { ConnectModal } from "./components/ConnectModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
 import { DeleteServerModal } from "./components/DeleteServerModal";
 import { DownloadsView } from "./components/DownloadsView";
 import { LyricsOverlay } from "./components/LyricsOverlay";
+import { MobileNowPlaying } from "./components/MobileNowPlaying";
 import { Onboarding } from "./components/Onboarding";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueueDrawer } from "./components/QueueDrawer";
@@ -127,6 +129,8 @@ export function App() {
   const [infoSong, setInfoSong] = useState<Song | null>(null);
   const [deleteAlbum, setDeleteAlbum] = useState<Album | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [showMobileNowPlaying, setShowMobileNowPlaying] = useState(false);
+  const [showConnect, setShowConnect] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -1392,7 +1396,56 @@ export function App() {
         onAccent={applyAccent}
         onOpenAlbum={(id) => navigate({ type: "album", id })}
         onOpenArtist={(id) => navigate({ type: "artist", id })}
+        onOpenMobileNowPlaying={() => setShowMobileNowPlaying(true)}
+        onOpenConnect={() => setShowConnect(true)}
       />
+
+      {showMobileNowPlaying && (
+        <MobileNowPlaying
+          playback={playback}
+          currentQuality={config?.streamingQuality || "original"}
+          onClose={() => setShowMobileNowPlaying(false)}
+          onTogglePause={() => api.togglePause()}
+          onNext={() => api.nextTrack()}
+          onPrev={() => api.prevTrack()}
+          onSeek={(s) => api.seekTo(s)}
+          onToggleShuffle={() => api.setShuffle(!playback.shuffle)}
+          onCycleRepeat={(mode: RepeatMode) => api.setRepeat(mode)}
+          onToggleStar={handleToggleStarSong}
+          onOpenLyrics={() => setShowLyrics(true)}
+          onDownloadSong={async (song) => {
+            const q = config?.downloadQuality || "mp3_320";
+            try {
+              await api.downloadSong(song, q);
+              showToast(`Descargada: ${song.title} (${q})`);
+            } catch (err) {
+              showToast(typeof err === "string" ? err : String(err));
+            }
+          }}
+          onSelectQuality={async (quality, applyNow) => {
+            try {
+              const updated = await api.setQualityLive(quality, applyNow);
+              setConfig(updated);
+              showToast(
+                applyNow
+                  ? "Cambiando calidad en vivo…"
+                  : "Calidad aplicada en la siguiente canción"
+              );
+            } catch (err) {
+              showToast(typeof err === "string" ? err : String(err));
+            }
+          }}
+          onAccent={applyAccent}
+        />
+      )}
+
+      {showConnect && (
+        <ConnectModal
+          currentDeviceId="pulse-local"
+          onClose={() => setShowConnect(false)}
+          onToast={showToast}
+        />
+      )}
 
       {/* Mobile Bottom Tab Bar (< 768px) */}
       <nav className="safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">

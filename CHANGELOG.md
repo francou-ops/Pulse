@@ -2,6 +2,12 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.21] - 2026-12-23
+
+### Nuevas funciones
+- **MobileNowPlaying conectado:** al tocar el mini-player inferior en Android se abre el reproductor a pantalla completa con portada grande, barra de progreso, controles, **selector de calidad**, **letras**, **descargar (`↓`)** y **favoritos (`♥`)**.
+- **ConnectModal conectado:** estado y render listos en `App.tsx` y `PlayerBar.tsx`.
+
 ## [v0.3.20] - 2026-12-23
 
 ### Nuevas funciones

@@ -49,6 +49,8 @@ interface PlayerBarProps {
   onAccent: (rgb: string) => void;
   onOpenAlbum: (albumId: string) => void;
   onOpenArtist: (artistId: string) => void;
+  onOpenMobileNowPlaying?: () => void;
+  onOpenConnect?: () => void;
 }
 
 export function PlayerBar({
@@ -70,6 +72,8 @@ export function PlayerBar({
   onAccent,
   onOpenAlbum,
   onOpenArtist,
+  onOpenMobileNowPlaying,
+  onOpenConnect,
 }: PlayerBarProps) {
   const song = playback.currentSong;
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -226,7 +230,9 @@ export function PlayerBar({
       >
         <button
           type="button"
-          onClick={() => song && onToggleLyrics()}
+          onClick={() =>
+            song && (onOpenMobileNowPlaying ? onOpenMobileNowPlaying() : onToggleLyrics())
+          }
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           <CoverArt
