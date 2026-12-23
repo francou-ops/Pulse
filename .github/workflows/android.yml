@@ -57,23 +57,44 @@ jobs:
         run: |
           npx tauri android init --ci
           python3 - <<'PY'
+          import re
           path = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           with open(path, "r", encoding="utf-8") as f:
               xml = f.read()
           perms = [
-              '<uses-permission android:name="android.permission.INTERNET" />',
-              '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
-              '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
-              '<uses-permission android:name="android.permission.WAKE_LOCK" />',
-              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+              "android.permission.INTERNET",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.WAKE_LOCK",
+              "android.permission.POST_NOTIFICATIONS",
           ]
-          inject = "\n    ".join(p for p in perms if p not in xml)
-          if inject:
+          missing = [
+              f'<uses-permission android:name="{p}" />'
+              for p in perms
+              if p not in xml
+          ]
+          if missing:
+              inject = "\n    ".join(missing)
               xml = xml.replace("<application", f"    {inject}\n    <application", 1)
-          if 'android:usesCleartextTraffic="true"' not in xml:
-              xml = xml.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+          if "android:usesCleartextTraffic=" in xml:
+              xml = re.sub(
+                  r'android:usesCleartextTraffic="[^"]*"',
+                  'android:usesCleartextTraffic="true"',
+                  xml,
+                  count=1,
+              )
+          else:
+              xml = xml.replace(
+                  "<application",
+                  '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          # Validate XML before saving
+          import xml.etree.ElementTree as ET
+          ET.fromstring(xml)
           with open(path, "w", encoding="utf-8") as f:
               f.write(xml)
+          print("AndroidManifest.xml validated OK")
           PY
 
       - name: Decode upload keystore (if configured)
