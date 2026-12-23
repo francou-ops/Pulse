@@ -922,6 +922,8 @@ export function App() {
         onToggleLyrics={() => setShowLyrics((p) => !p)}
         onToggleQueue={() => setShowQueue((p) => !p)}
         onAccent={applyAccent}
+        onOpenAlbum={(id) => navigate({ type: "album", id })}
+        onOpenArtist={(id) => navigate({ type: "artist", id })}
       />
 
       {/* Cmd+K Search Modal */}

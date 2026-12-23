@@ -33,6 +33,8 @@ interface PlayerBarProps {
   onToggleLyrics: () => void;
   onToggleQueue: () => void;
   onAccent: (rgb: string) => void;
+  onOpenAlbum: (albumId: string) => void;
+  onOpenArtist: (artistId: string) => void;
 }
 
 export function PlayerBar({
@@ -50,6 +52,8 @@ export function PlayerBar({
   onToggleLyrics,
   onToggleQueue,
   onAccent,
+  onOpenAlbum,
+  onOpenArtist,
 }: PlayerBarProps) {
   const song = playback.currentSong;
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -131,21 +135,39 @@ export function PlayerBar({
 
       {/* Left: Now Playing + Confirmed Audio Quality Badge */}
       <div className="flex w-[30%] min-w-[220px] items-center gap-3">
-        <CoverArt
-          coverId={song?.coverArt}
-          alt={song?.title || "Sin reproducción"}
-          size={96}
-          rounded="rounded-lg"
-          onAccent={onAccent}
-          className="h-12 w-12 shrink-0 shadow-md ring-1 ring-white/[0.08]"
-        />
+        <button
+          type="button"
+          onClick={() => song?.albumId && onOpenAlbum(song.albumId)}
+          disabled={!song?.albumId}
+          title={song?.album ? `Ir al álbum: ${song.album}` : undefined}
+          className={`shrink-0 rounded-lg focus:outline-none ${
+            song?.albumId ? "cursor-pointer transition hover:opacity-90 active:scale-95" : "cursor-default"
+          }`}
+        >
+          <CoverArt
+            coverId={song?.coverArt}
+            alt={song?.title || "Sin reproducción"}
+            size={96}
+            rounded="rounded-lg"
+            onAccent={onAccent}
+            className="h-12 w-12 shrink-0 shadow-md ring-1 ring-white/[0.08]"
+          />
+        </button>
         <div className="min-w-0 flex-1">
           {song ? (
             <>
               <div className="flex items-center gap-2 min-w-0">
-                <div className="truncate text-[13px] font-semibold text-white">
+                <button
+                  type="button"
+                  onClick={() => song.albumId && onOpenAlbum(song.albumId)}
+                  disabled={!song.albumId}
+                  title={song.album ? `Ir al álbum: ${song.album}` : song.title}
+                  className={`min-w-0 truncate text-left text-[13px] font-semibold text-white ${
+                    song.albumId ? "cursor-pointer hover:underline" : "cursor-default"
+                  }`}
+                >
                   {song.title}
-                </div>
+                </button>
                 {badge && (
                   <span
                     title={`Calidad confirmada: ${badge.format} ${badge.detail}`.trim()}
@@ -162,9 +184,17 @@ export function PlayerBar({
                   </span>
                 )}
               </div>
-              <div className="truncate text-[11.5px] text-white/50">
+              <button
+                type="button"
+                onClick={() => song.artistId && onOpenArtist(song.artistId)}
+                disabled={!song.artistId}
+                title={song.artistId ? `Ir al artista: ${song.artist}` : song.artist}
+                className={`block max-w-full truncate text-left text-[11.5px] text-white/50 ${
+                  song.artistId ? "cursor-pointer hover:text-white/80 hover:underline" : "cursor-default"
+                }`}
+              >
                 {song.artist}
-              </div>
+              </button>
             </>
           ) : (
             <div className="text-xs text-white/35">Nada reproduciéndose</div>
