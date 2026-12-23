@@ -142,6 +142,9 @@ export function SettingsModal({
                 );
               })}
             </div>
+            <p className="mt-2 text-[11px] text-white/40">
+              El cambio de calidad se aplica a partir de la siguiente canción (para no cortar la reproducción actual).
+            </p>
           </div>
 
           {/* Toggles */}

@@ -209,6 +209,7 @@ impl AudioEngine {
                                             s.append(decoder);
                                             s.play();
                                             *current_bytes = Some((song.id.clone(), Arc::clone(bytes)));
+                                            st.quality_label = quality.display_label().to_string();
                                             st.is_loading = false;
                                             st.is_playing = true;
                                             *track_play_instant = Some(Instant::now());
@@ -237,6 +238,7 @@ impl AudioEngine {
                             return;
                         };
 
+                        st.quality_label = quality.display_label().to_string();
                         st.is_loading = true;
                         st.is_playing = false;
                         emit_state(app, st);
@@ -291,10 +293,12 @@ impl AudioEngine {
                                     }
                                     AudioCommand::SetQuality(q) => {
                                         quality = q;
-                                        st.quality_label = quality.display_label().to_string();
                                         prefetched = None;
                                         pending_prefetch = None;
-                                        emit_state(&app, &st);
+                                        if st.current_song.is_none() {
+                                            st.quality_label = quality.display_label().to_string();
+                                            emit_state(&app, &st);
+                                        }
                                     }
                                     AudioCommand::SetScrobbleEnabled(enabled) => {
                                         scrobble_enabled = enabled;
