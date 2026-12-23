@@ -4,9 +4,29 @@ dist/
 dist-ssr/
 *.local
 
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.secrets.json
+
 # Rust / Tauri
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/gen/android/
+
+# Caches & Build Artifacts
+.cache/
+*.dmg
+*.AppImage
+*.deb
+*.apk
+*.aab
 
 # OS & Editor
 .DS_Store

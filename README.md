@@ -2,54 +2,64 @@
 
 Cliente de música nativo, minimalista y ultraligero para servidores **Navidrome / OpenSubsonic**, construido con **Tauri v2 + Rust + React (TypeScript, Vite, Tailwind CSS)**.
 
-- **Bajo consumo de RAM:** usa el WebView nativo del sistema (WebKit en macOS / WebKitGTK en Linux) y ejecuta todo el audio, red, caché y credenciales en Rust.
-- **Sin telemetría:** solo habla con tu servidor Navidrome y, opcionalmente, con `https://lrclib.net/api/get` para letras sincronizadas.
-- **Credenciales seguras:** autenticación OpenSubsonic (`md5(password + salt)`, `v=1.16.1`, `f=json`) y contraseña guardada únicamente en el **Llavero nativo** (macOS Keychain / Linux Secret Service).
-- **Audio nativo:** `rodio` + `symphonia` en hilo dedicado (FLAC 16/24-bit, MP3, Opus, AAC), precarga *gapless*, seek preciso, scrobbling y teclas multimedia nativas (`souvlaki`: macOS Now Playing + Linux MPRIS).
+## Características
 
-## Desarrollo local
+- **Bajo consumo de RAM:** usa el WebView nativo del sistema (WebKit en macOS / WebKitGTK en Linux) y ejecuta el audio, red, caché y credenciales en Rust.
+- **Audio nativo en Rust (`rodio` + `symphonia`):** FLAC (16/24-bit), MP3, AAC/M4A, WAV y OGG Vorbis en un hilo dedicado fuera del WebView, con precarga *gapless*, seek preciso y selector rápido de calidad (`Original`, `MP3 320`, `MP3 192`, `OGG 160`) con opción **"Aplicar ahora"**.
+- **Estética estilo Apple Music / Spotify:** modo oscuro profundo (`#0B0B0F`), barra de título integrada en macOS (`Overlay`), acento dinámico extraído de la portada actual, búsqueda instantánea (`Cmd+K` / `Ctrl+K`), menús contextuales (`...` / clic derecho) y navegación con botones laterales del mouse (`Atrás` / `Adelante`).
+- **Letras sincronizadas `.lrc`:** vista full-screen con auto-scroll suave y clic en línea para hacer seek. Prioriza Navidrome (`getLyricsBySongId`) con fallback opcional a `lrclib.net`.
+- **Seguridad y privacidad:** cero telemetría. Autenticación OpenSubsonic (`t=md5(password+salt)`, `v=1.16.1`, `f=json`) y contraseñas guardadas exclusivamente en el **Llavero nativo** (macOS Keychain / Linux Secret Service).
+- **Integración con el SO:** Now Playing y teclas multimedia nativas (`souvlaki`: Control Center en macOS + MPRIS en Linux) + *scrobbling* con *heartbeat* a Navidrome.
+- **Pestaña "Pedir" (opcional, `music-req`):** si tienes un servicio REST compatible con `music-req`, puedes buscar canciones/álbumes, ver pistas, seguir descargas en vivo con ETA y borrar del servidor con PIN (el PIN nunca se guarda).
 
+## Cómo conectar Pulse
+
+1. Al abrir Pulse por primera vez, ingresa:
+   - **URL del servidor:** p. ej. `http://localhost:4533` o `https://navidrome.example.com`
+   - **Usuario** y **Contraseña** de Navidrome / OpenSubsonic.
+2. *(Opcional)* Para habilitar la pestaña **Pedir**, ve a **Ajustes → Servicio music-req**, ingresa la URL de tu servicio (p. ej. `http://localhost:5056`) y una API key opcional (se guarda en el Llavero del sistema).
+
+## Descargas
+
+Los instaladores se generan automáticamente en cada Release de [GitHub Releases](https://github.com/francou-ops/Pulse/releases):
+- **macOS Apple Silicon (`aarch64`):** `.dmg`
+- **Linux (`x86_64`):** `.AppImage` y `.deb`
+
+> **Nota para macOS:** si la build no está notarizada por Apple Developer ID, la primera vez puedes abrirla desde **Ajustes del Sistema → Privacidad y seguridad → Abrir de todos modos**.
+
+## Compilar desde el código fuente
+
+### Requisitos previos
+- Node.js 22+
+- Rust (`rustup`)
+
+### Desarrollo local
 ```bash
 npm install
 npm run tauri dev
 ```
 
-## Compilar versión release
-
 ### macOS Apple Silicon (`aarch64-apple-darwin`, `.dmg` / `.app`)
-
-Requisitos: Xcode Command Line Tools, Node.js 22+, Rust con target `aarch64-apple-darwin`.
-
 ```bash
 rustup target add aarch64-apple-darwin
 npm install
 npm run tauri build -- --target aarch64-apple-darwin
 ```
 
-El instalador nativo (sin Rosetta) se genera en:
-- `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Pulse_*.dmg`
-- `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Pulse.app`
-
 ### Arch Linux / CachyOS (nativo, mínima RAM)
-
-**Opción recomendada (paquete nativo con `PKGBUILD`, sin overhead de AppImage):**
-
 ```bash
 git clone https://github.com/francou-ops/Pulse.git
 cd Pulse/packaging/arch
 makepkg -si
 ```
 
-**O compilación manual / `.AppImage`:**
-
+O compilación manual / `.AppImage`:
 ```bash
 sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool alsa-lib libsecret
 npm install
 npm run tauri build
 ```
 
-Los artefactos quedan en `src-tauri/target/release/bundle/`.
+## Licencia
 
-## CI/CD automático (macOS arm64 + Linux)
-
-El workflow `.github/workflows/build.yml` compila automáticamente en cada push a `main` o tag `v*` usando `macos-14` (Apple Silicon nativo) y `ubuntu-22.04`. Puedes descargar el `.dmg` directamente desde la pestaña **Actions** de GitHub.
+[MIT](LICENSE)

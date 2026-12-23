@@ -1248,7 +1248,7 @@ export function App() {
                 )}
                 {view.type === "request" && (
                   <RequestView
-                    musicReqUrl={config?.musicReqUrl || "http://192.168.10.26:5056"}
+                    musicReqUrl={config?.musicReqUrl || ""}
                     onJobCompleted={refreshLibraryAfterDownload}
                   />
                 )}

@@ -16,9 +16,7 @@ export function Onboarding({
   initialError,
   onConnected,
 }: OnboardingProps) {
-  const [serverUrl, setServerUrl] = useState(
-    initialUrl || "http://192.168.10.26:4533"
-  );
+  const [serverUrl, setServerUrl] = useState(initialUrl || "");
   const [username, setUsername] = useState(initialUsername || "");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -93,7 +91,7 @@ export function Onboarding({
                 type="text"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder="http://192.168.10.26:4533"
+                placeholder="http://localhost:4533 o https://navidrome.example.com"
                 required
                 className="w-full rounded-xl border border-white/[0.08] bg-[#0B0B0F] py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-white/25 outline-none transition focus:border-violet-400/60 focus:ring-2 focus:ring-violet-500/20"
               />

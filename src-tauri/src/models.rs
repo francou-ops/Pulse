@@ -62,7 +62,7 @@ fn default_volume() -> f32 {
 }
 
 pub fn default_music_req_url() -> String {
-    "http://192.168.10.26:5056".to_string()
+    String::new()
 }
 
 impl Default for AppConfig {

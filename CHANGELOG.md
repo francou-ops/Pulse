@@ -53,7 +53,7 @@ Todos los cambios notables de **Pulse** se documentan en este archivo.
   - Panel **Descargas** en vivo con polling cada 2 s **solo mientras hay trabajos activos**, barra de progreso (`0–100%`), velocidad, estado (`Buscando → Descargando → Etiquetando + letra → Listo en Navidrome`), reintentos y botón cancelar/limpiar.
   - Al pasar un trabajo a `done`, refresca automáticamente la biblioteca de Navidrome.
   - Toda la red corre desde Rust (`src-tauri/src/music_req.rs`); las portadas remotas se proxean y cachean en disco manteniendo la CSP estricta.
-- **Ajustes `music-req`:** URL configurable (por defecto `http://192.168.10.26:5056`) y API key opcional guardada exclusivamente en el **Llavero nativo** (sin claves hardcodeadas de `slskd`).
+- **Ajustes `music-req`:** URL configurable (opcional, ej. `http://localhost:5056`) y API key opcional guardada exclusivamente en el **Llavero nativo** (sin claves hardcodeadas de `slskd`).
 - **Volumen con la rueda del ratón:** desplaza la rueda sobre el control de volumen en la barra inferior para subir o bajar de forma suave.
 - **Calidad de audio confirmada siempre visible:** el badge (`FLAC 16b · 44.1kHz`, `MP3 320kbps`, etc.) ahora aparece junto al título de la canción sin ocultarse en ventanas de 1220 px.
 

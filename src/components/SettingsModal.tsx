@@ -33,9 +33,7 @@ export function SettingsModal({
   );
   const [lrclib, setLrclib] = useState(config.lrclibEnabled);
   const [scrobble, setScrobble] = useState(config.scrobbleEnabled);
-  const [musicReqUrl, setMusicReqUrl] = useState(
-    config.musicReqUrl || "http://192.168.10.26:5056"
-  );
+  const [musicReqUrl, setMusicReqUrl] = useState(config.musicReqUrl || "");
   const [musicReqApiKey, setMusicReqApiKey] = useState("");
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [saving, setSaving] = useState(false);
@@ -202,7 +200,7 @@ export function SettingsModal({
                   type="text"
                   value={musicReqUrl}
                   onChange={(e) => setMusicReqUrl(e.target.value)}
-                  placeholder="http://192.168.10.26:5056"
+                  placeholder="http://localhost:5056 (opcional)"
                   className="w-full rounded-xl border border-white/[0.08] bg-[#0B0B0F] py-2 pl-9 pr-3 text-xs text-white placeholder:text-white/25 outline-none focus:border-white/25"
                 />
               </div>
