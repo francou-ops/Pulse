@@ -27,6 +27,8 @@ private object Player {
     var title = ""
     var artist = ""
     var art: Bitmap? = null
+    var downloads = mutableListOf<MediaItem>()
+    val notificationToken = java.util.UUID.randomUUID().toString()
     var tracks = mutableListOf<MediaItem>()
     val commands = ConcurrentLinkedQueue<JSObject>()
     fun send(action: String, value: Any? = null) {
@@ -90,6 +92,16 @@ class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
                 }
                 Player.service?.notifyChildrenChanged("queue")
             }
+            data.optJSONArray("downloads")?.let { list ->
+                Player.downloads = MutableList(list.length()) { i ->
+                    val track = list.getJSONObject(i)
+                    MediaItem(MediaDescription.Builder().setMediaId("offline:" + track.getString("id"))
+                        .setTitle(track.getString("title")).setSubtitle(track.getString("artist"))
+                        .build(), MediaItem.FLAG_PLAYABLE)
+                }
+                Player.service?.notifyChildrenChanged("downloads")
+                Player.service?.notifyChildrenChanged("library")
+            }
             Player.state = data
             val playing = data.optBoolean("playing")
             if (playing && (!previous.optBoolean("playing") || Player.service == null)) {
@@ -123,24 +135,37 @@ class MediaPlaybackService : MediaBrowserService() {
             override fun onSkipToNext() = Player.send("next")
             override fun onSkipToPrevious() = Player.send("previous")
             override fun onSeekTo(pos: Long) = Player.send("seek", pos)
-            override fun onPlayFromMediaId(id: String, extras: Bundle?) = Player.send("select",id)
+            override fun onPlayFromMediaId(id: String, extras: Bundle?) {
+                if (id.startsWith("offline:")) Player.send("offline", id.removePrefix("offline:"))
+                else Player.send("select", id)
+            }
             override fun onStop() { onPause(); stopSelf() }
         })
         sessionToken = session.sessionToken
         session.isActive = true
+        refresh(false)
     }
 
     override fun onGetRoot(pkg: String, uid: Int, hints: Bundle?): BrowserRoot? =
         if (pkg in setOf(packageName, "com.google.android.projection.gearhead", "com.google.android.carassistant",
                 "com.android.systemui") && packageManager.getPackagesForUid(uid)?.contains(pkg) == true)
-            BrowserRoot("queue", null) else null
+            BrowserRoot("library", null) else null
 
     override fun onLoadChildren(parent: String, result: Result<MutableList<MediaItem>>) {
-        result.sendResult(if (parent == "queue") Player.tracks else mutableListOf())
+        fun folder(id: String, title: String) = MediaItem(MediaDescription.Builder()
+            .setMediaId(id).setTitle(title).build(), MediaItem.FLAG_BROWSABLE)
+        result.sendResult(when (parent) {
+            "library" -> mutableListOf(folder("queue", "Cola actual"), folder("downloads", "Descargas"))
+            "queue" -> Player.tracks
+            "downloads" -> Player.downloads
+            else -> mutableListOf()
+        })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.action?.let { Player.send(it) }
+        if (intent?.getStringExtra("pulse.notificationToken") == Player.notificationToken) {
+            intent?.action?.let { Player.send(it) }
+        }
         refresh(true)
         return START_NOT_STICKY
     }
@@ -148,6 +173,7 @@ class MediaPlaybackService : MediaBrowserService() {
     fun refresh(notify: Boolean) {
         val data = Player.state
         if (data.optString("id").isEmpty()) {
+            session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_NONE, 0, 0f).build())
             stopForeground(true)
             stopSelf()
             return
@@ -159,14 +185,15 @@ class MediaPlaybackService : MediaBrowserService() {
                 PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_PLAY_FROM_MEDIA_ID)
             .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
                 data.optLong("position"), if (playing) 1f else 0f).build())
-        if (!notify) return
         session.setMetadata(MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE,Player.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST,Player.artist)
             .putLong(MediaMetadata.METADATA_KEY_DURATION,data.optLong("duration"))
             .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,Player.art).build())
+        if (!notify) return
         fun control(action: String) = PendingIntent.getService(this,0,
-            Intent(this,MediaPlaybackService::class.java).setAction(action),PendingIntent.FLAG_IMMUTABLE)
+            Intent(this,MediaPlaybackService::class.java).setAction(action)
+                .putExtra("pulse.notificationToken", Player.notificationToken),PendingIntent.FLAG_IMMUTABLE)
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this,channel) else Notification.Builder(this)
         val notification = builder.setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(Player.title).setContentText(Player.artist).setLargeIcon(Player.art)

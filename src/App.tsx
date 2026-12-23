@@ -1,4 +1,5 @@
 import { useRef, useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronLeft,
@@ -22,13 +23,14 @@ import {
   Play,
   RefreshCw,
   Search,
+  MonitorSpeaker,
   Settings,
   Shuffle,
   Trash2,
 } from "lucide-react";
 import { api, clearMemoryCoverCache } from "./api";
 import { CommandSearch } from "./components/CommandSearch";
-import { ConnectModal } from "./components/ConnectModal";
+import { ConnectModal, currentPosition, type ConnectDevice } from "./components/ConnectModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
 import { DeleteServerModal } from "./components/DeleteServerModal";
@@ -334,13 +336,114 @@ export function App() {
     showToast(`Descargadas ${ok}/${songs.length} canciones`);
   }
 
+  const androidDevice = /android/i.test(navigator.userAgent);
+  const [deviceName, setDeviceName] = useState(() => localStorage.getItem("pulse_connect_name") ||
+    (/android/i.test(navigator.userAgent) ? "Este teléfono" : "Este equipo"));
+  const [remoteOutput, setRemoteOutput] = useState<ConnectDevice | null>(null);
+  const [receiver, setReceiver] = useState<{id: string; name: string} | null>(null);
+  useEffect(() => {
+    const rename = () => setDeviceName(localStorage.getItem("pulse_connect_name") || deviceName);
+    window.addEventListener("pulse-device-renamed", rename);
+    return () => window.removeEventListener("pulse-device-renamed", rename);
+  }, [deviceName]);
+
+  const outputId = remoteOutput?.deviceId;
+  useEffect(() => {
+    if (!outputId) return;
+    let active = true;
+    let pending = false;
+    let misses = 0;
+    const timer = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
+        if (!active) return;
+        const peer = peers.find(d => d.deviceId === outputId);
+        if (peer) { misses = 0; setRemoteOutput(peer); }
+        else if (++misses >= 3) setRemoteOutput(null);
+      } catch {
+        // Keep the last confirmed destination during temporary network errors.
+      } finally { pending = false; }
+    }, 2500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [outputId]);
+
+  async function startAt(songId: string, position: number, paused: boolean) {
+    const song = await api.getSong(songId);
+    await api.playQueue([song], 0, position, false, paused);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const state = await api.getPlaybackState();
+      if (state.currentSong?.id !== songId) continue;
+      if (state.error) throw new Error(state.error);
+      if (!state.isLoading && state.isPlaying !== paused) return;
+    }
+    throw new Error("Pulse no pudo cargar la canción en el dispositivo de destino.");
+  }
+
+  async function bringHere(incoming: ConnectDevice) {
+    if (!incoming.songId) return;
+    await startAt(incoming.songId, currentPosition(incoming), !incoming.isPlaying);
+    if (incoming.isPlaying) await api.connectSendCommand({targetDeviceId: incoming.deviceId, action: "pause"});
+    setRemoteOutput(null);
+  }
+
+  async function selectOutput(device: ConnectDevice) {
+    if (receiver) {
+      if (device.deviceId !== connectDeviceId) throw new Error("Vuelve a este dispositivo antes de cambiar a otro equipo Pulse.");
+      await invoke("control_lan", {id: receiver.id, action: "Stop"});
+      setReceiver(null);
+      await api.setPlaying(true);
+      return;
+    }
+    const local = latest.current;
+    const source = remoteOutput ?? {
+      deviceId: connectDeviceId, deviceName, platform: localOutput.platform,
+      songId: local.currentSong?.id, positionSec: local.positionSecs,
+      durationSec: local.durationSecs, isPlaying: local.isPlaying
+    };
+    if (device.deviceId === connectDeviceId || (!source.songId && device.songId)) {
+      const incoming = device.deviceId === connectDeviceId ? remoteOutput : device;
+      if (incoming) await bringHere(incoming);
+      return;
+    }
+    if (!source.songId) return;
+    const sent = Date.now();
+    const position = currentPosition(source);
+    await api.connectSendCommand({
+      targetDeviceId: device.deviceId, action: source.isPlaying ? "transfer" : "transfer_paused",
+      songId: source.songId, value: position
+    });
+    for (let attempt = 0; attempt < 24; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 750));
+      const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
+      const confirmed = peers.find(peer => peer.deviceId === device.deviceId && peer.songId === source.songId &&
+        (peer.updatedAt ?? 0) >= sent && Boolean(peer.isPlaying) === Boolean(source.isPlaying) &&
+        Math.abs((peer.positionSec ?? 0) - position) < (source.isPlaying ? 12 : 2));
+      if (!confirmed) continue;
+      setRemoteOutput(confirmed);
+      if (source.isPlaying && source.deviceId === connectDeviceId) {
+        if (latest.current.currentSong?.id === source.songId) await api.setPlaying(false);
+      } else if (source.isPlaying) {
+        await api.connectSendCommand({targetDeviceId: source.deviceId, action: "pause"});
+      }
+      return;
+    }
+    throw new Error("El destino no confirmó el cambio. Actualiza Pulse en ambos equipos y mantenlos abiertos.");
+  }
+
+  const localOutput: ConnectDevice = {
+    deviceId: connectDeviceId, deviceName, platform: androidDevice ? "android" : "desktop",
+    songId: playback.currentSong?.id, title: playback.currentSong?.title, isPlaying: playback.isPlaying,
+  };
+
   // Pulse Connect: 5s heartbeat + 2s remote command polling
   useEffect(() => {
     const musicReqUrl = config?.musicReqUrl?.trim();
     if (!musicReqUrl || !connection?.connected) return;
     const isAndroid = /android/i.test(navigator.userAgent);
     const platform = isAndroid ? "android" : "desktop";
-    const deviceName = isAndroid ? "Android" : "Pulse Desktop";
 
     let posting = false, polling = false, stopped = false;
     const pushState = () => {
@@ -379,7 +482,12 @@ export function App() {
         for (const cmd of cmds) {
           const action = String(cmd.action || "");
           const value = typeof cmd.value === "number" ? cmd.value : undefined;
-          if (action === "play" || action === "pause" || action === "toggle") {
+          if ((action === "transfer" || action === "transfer_paused") && typeof cmd.songId === "string") {
+            try {
+              await startAt(cmd.songId, value ?? 0, action === "transfer_paused");
+              pushState();
+            } catch (error) { showToast(String(error)); }
+          } else if (action === "play" || action === "pause" || action === "toggle") {
             if (action === "toggle") await api.togglePause();
             else await api.setPlaying(action === "play");
           } else if (action === "next") {
@@ -408,6 +516,7 @@ export function App() {
     config?.musicReqUrl,
     connection?.connected,
     connectDeviceId,
+    deviceName,
   ]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Space play/pause)
@@ -1718,30 +1827,23 @@ export function App() {
 
       {showConnect && (
         <ConnectModal
-          currentDeviceId={connectDeviceId}
-          onTransferHere={async d => {
-            if (!d.songId) return;
-            try {
-              const song = await api.getSong(d.songId);
-              await api.playQueue([song],0,d.positionSec);
-              for (let i=0; i<900; i++) {
-                await new Promise(resolve => setTimeout(resolve,200));
-                const state = await api.getPlaybackState();
-                if (state.currentSong?.id !== song.id) return;
-                if (state.error) throw state.error;
-                if (!state.isLoading && state.isPlaying) {
-                  if (d.isPlaying) await api.connectSendCommand({targetDeviceId:d.deviceId,action:"pause"});
-                  return;
-                }
-              }
-              showToast("La transferencia tardó demasiado");
-            } catch(e) { showToast(String(e)); }
-          }}
+          self={localOutput}
+          output={remoteOutput}
+          receiver={receiver}
+          onReceiver={name => { setReceiver(name); if (name) setRemoteOutput(null); }}
+          relayConfigured={Boolean(config?.musicReqUrl?.trim())}
+          onSelect={selectOutput}
+          onBringHere={bringHere}
           onClose={() => setShowConnect(false)}
-          onToast={showToast}
         />
       )}
 
+      {(remoteOutput || receiver) && (
+        <button type="button" onClick={() => setShowConnect(true)}
+          className="flex min-h-8 w-full shrink-0 items-center justify-end gap-2 bg-violet-400/15 px-4 text-xs font-medium text-violet-200">
+          <MonitorSpeaker size={14} /> Salida en {remoteOutput?.deviceName ?? receiver?.name}
+        </button>
+      )}
       {progress && <div role="status" className="truncate bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
       {/* Mobile Bottom Tab Bar (< 768px) */}
       <nav className="safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
