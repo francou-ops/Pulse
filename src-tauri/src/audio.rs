@@ -572,6 +572,7 @@ impl AudioEngine {
                                         }
                                     }
                                     AudioCommand::Seek(target) => {
+                                        if !target.is_finite() || st.is_loading { continue; }
                                         let clamped = if st.duration_secs > 0.0 {
                                             target.clamp(0.0, (st.duration_secs - 0.2).max(0.0))
                                         } else {

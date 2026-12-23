@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ChevronDown,
   Download,
@@ -62,11 +62,24 @@ export function MobileNowPlaying({
   onOpenConnect,
 }: MobileNowPlayingProps) {
   const [showQuality, setShowQuality] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [preview, setPreview] = useState<number | null>(null);
+  const pointer = useRef<number | null>(null);
+  function positionAt(event: React.PointerEvent<HTMLInputElement>, duration: number) {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (event.clientX - left) / Math.max(1, width))) * duration;
+  }
+  const close = () => {
+    if (closing) return;
+    setClosing(true);
+    window.setTimeout(onClose, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 200);
+  };
   const song = playback.currentSong;
   if (!song) return null;
 
   const duration = playback.durationSecs || song.duration || 0;
-  const pct = duration > 0 ? Math.min(100, Math.max(0, (playback.positionSecs / duration) * 100)) : 0;
+  const position = preview ?? playback.positionSecs;
+  const pct = duration > 0 ? Math.min(100, position / duration * 100) : 0;
 
   const nextRepeat: RepeatMode =
     playback.repeat === "off"
@@ -77,15 +90,19 @@ export function MobileNowPlaying({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overflow-x-hidden"
+      className={`fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overscroll-contain overflow-x-hidden pulse-player-sheet ${closing ? "pulse-player-sheet-exit" : ""}`}
       onTouchStart={(e) => {
+        if ((e.target as HTMLElement).closest("button, input, [role=slider]")) return;
         e.currentTarget.dataset.swipeY = String(e.touches[0]?.clientY ?? 0);
       }}
       onTouchEnd={(e) => {
-        const startY = Number(e.currentTarget.dataset.swipeY ?? "0");
+        const swipeY = e.currentTarget.dataset.swipeY;
+        delete e.currentTarget.dataset.swipeY;
+        if (swipeY === undefined) return;
+        const startY = Number(swipeY);
         const endY = e.changedTouches[0]?.clientY ?? startY;
         if (endY - startY > 90 && e.currentTarget.scrollTop <= 0) {
-          onClose();
+          close();
         }
       }}
     >
@@ -101,7 +118,7 @@ export function MobileNowPlaying({
       <div className="relative flex items-center justify-between">
         <button
           type="button"
-          onClick={onClose}
+          onClick={close}
           className="rounded-full p-2 text-white/75 transition hover:bg-white/10 hover:text-white"
           aria-label="Cerrar reproductor"
         >
@@ -191,21 +208,52 @@ export function MobileNowPlaying({
       <div className="relative mt-5">
         <input
           type="range"
+          aria-label="Posición de reproducción"
           min={0}
           max={duration || 1}
-          step={0.5}
-          value={Math.min(playback.positionSecs, duration || 1)}
-          onChange={(e) => onSeek(Number(e.target.value))}
-          className="w-full accent-white"
+          disabled={!duration}
+          step={0.1}
+          value={Math.min(position, duration || 1)}
+          onPointerDown={event => {
+            if (event.button !== 0 || pointer.current !== null) return;
+            event.preventDefault();
+            pointer.current = event.pointerId;
+            setPreview(positionAt(event, duration));
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={event => {
+            if (pointer.current === event.pointerId) setPreview(positionAt(event, duration));
+          }}
+          onPointerUp={event => {
+            if (pointer.current !== event.pointerId) return;
+            pointer.current = null;
+            const target = positionAt(event, duration);
+            setPreview(target);
+            onSeek(target);
+            window.setTimeout(() => {
+              if (pointer.current === null) setPreview(null);
+            }, 350);
+          }}
+          onPointerCancel={() => {
+            pointer.current = null;
+            setPreview(null);
+          }}
+          onChange={event => {
+            const target = Number(event.currentTarget.value);
+            if (pointer.current === null) {
+              onSeek(target);
+            }
+          }}
+          className="pulse-mobile-seek w-full touch-none"
+          style={{ background: `linear-gradient(to right, white ${pct}%, #ffffff30 ${pct}%)` }}
         />
         <div className="mt-1 flex justify-between text-[11px] text-white/45 tabular-nums">
-          <span>{formatDuration(Math.floor(playback.positionSecs))}</span>
+          <span>{formatDuration(Math.floor(position))}</span>
           <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-white/75">
             {playback.qualityLabel || currentQuality}
           </span>
           <span>{formatDuration(Math.floor(duration))}</span>
         </div>
-        <div className="hidden" style={{ width: `${pct}%` }} />
       </div>
 
       {/* Main controls */}
@@ -260,7 +308,7 @@ export function MobileNowPlaying({
         <button
           type="button"
           onClick={() => {
-            onClose();
+            close();
             onOpenLyrics();
           }}
           className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"

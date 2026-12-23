@@ -139,3 +139,29 @@ input[type="range"].pulse-slider:hover::-webkit-slider-thumb {
 .safe-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+@keyframes pulse-player-enter {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes pulse-player-exit {
+  to { transform: translateY(100%); }
+}
+.pulse-player-sheet { animation: pulse-player-enter 280ms cubic-bezier(.22,.72,.25,1) both; }
+.pulse-player-sheet-exit { animation: pulse-player-exit 200ms ease-in both; }
+.pulse-mobile-seek {
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  margin-block: 13px;
+}
+.pulse-mobile-seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: white;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulse-player-sheet, .pulse-player-sheet-exit { animation: none; }
+}

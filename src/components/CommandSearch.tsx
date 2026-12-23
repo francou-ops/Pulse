@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Disc3, Loader2, Mic, Music2, Search, X } from "lucide-react";
 import { api } from "../api";
-import type { SearchResults, Song } from "../types";
+import type { MusicReqSearchItem, SearchResults, Song } from "../types";
 import { formatDuration } from "../utils";
 import { CoverArt } from "./CoverArt";
 
 interface CommandSearchProps {
-  browse: (type:"downloads"|"request", query?: string) => void;
+  canRequest: boolean;
   onClose: () => void;
   onPlaySong: (songs: Song[], idx: number) => void;
   onOpenAlbum: (albumId: string) => void;
@@ -14,7 +14,7 @@ interface CommandSearchProps {
 }
 
 export function CommandSearch({
-  browse, onClose,
+  canRequest, onClose,
   onPlaySong,
   onOpenAlbum,
   onOpenArtist,
@@ -26,10 +26,33 @@ export function CommandSearch({
     albums: [],
     artists: [],
   });
+  const [catalog, setCatalog] = useState<MusicReqSearchItem[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [requests, setRequests] = useState<Record<string, "pending" | "sent">>({});
+  const [requestError, setRequestError] = useState("");
+  async function request(item: MusicReqSearchItem) {
+    setRequestError("");
+    setRequests(current => ({...current, [item.id]: "pending"}));
+    try {
+      const { type, title, artist, album, year, durationSec, coverUrl } = item;
+      await api.musicReqRequest({ type, title, artist, album, year, durationSec, coverUrl });
+      setRequests(current => ({...current, [item.id]: "sent"}));
+    } catch (error) {
+      setRequests(current => {
+        const next = {...current};
+        delete next[item.id];
+        return next;
+      });
+      setRequestError(String(error));
+    }
+  }
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    if (matchMedia("(pointer: fine)").matches && !/Android/i.test(navigator.userAgent)) inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -39,6 +62,8 @@ export function CommandSearch({
 
   useEffect(() => {
     const q = query.trim();
+    setCatalog([]);
+    setCatalogError("");
     if (!q) {
       setResults({ songs: [], albums: [], artists: [] });
       setLoading(false);
@@ -47,22 +72,28 @@ export function CommandSearch({
     setLoading(true);
     let active = true;
     const timer = setTimeout(async () => {
-      const [remote, local] = await Promise.all([
+      const [remote, local, external] = await Promise.all([
         api.searchLibrary(q).catch(() => ({songs:[], albums:[], artists:[]})),
-        api.listDownloads().catch(() => [])
+        api.listDownloads().catch(() => []),
+        canRequest ? api.musicReqSearch(q, "track").catch(() => null) : Promise.resolve([])
       ]);
       if (!active) return;
       const songs = local.map(t => t.song).filter(s =>
         [s.title,s.album,s.artist].join(" ").toLowerCase().includes(q.toLowerCase()));
       const ids = new Set(songs.map(s => s.id));
       setResults({...remote,songs:[...songs,...remote.songs.filter(s => !ids.has(s.id))]});
+      const normalize = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").trim().toLowerCase();
+      const matchKey = (value: {title: string; artist: string}) => normalize(value.title) + "\0" + normalize(value.artist);
+      const existing = new Set([...songs, ...remote.songs].map(matchKey));
+      setCatalog((external ?? []).filter(item => !item.inLibrary && !existing.has(matchKey(item))));
+      if (external === null) setCatalogError("No se pudo consultar el catálogo de descargas.");
       setLoading(false);
     },180);
     return () => { active=false; clearTimeout(timer); };
-  }, [query]);
+  }, [query, canRequest]);
 
   const hasResults =
-    results.songs.length > 0 ||
+    catalog.length > 0 || results.songs.length > 0 ||
     results.albums.length > 0 ||
     results.artists.length > 0;
 
@@ -97,10 +128,8 @@ export function CommandSearch({
         </div>
 
         <div className="max-h-[60vh] overflow-y-auto p-3">
-          <div className="flex flex-wrap gap-4 break-all px-4 py-3 text-sm">
-            <button onClick={() => browse("downloads")}>Descargas</button>
-            <button onClick={() => browse("request",query.trim())}>{query.trim() ? "Pedir “"+query.trim()+"”" : "Pedir música"}</button>
-          </div>
+          {catalogError && <p role="status" className="px-3 py-2 text-xs text-white/60">{catalogError}</p>}
+          {requestError && <p role="alert" className="px-3 py-2 text-xs text-rose-300">{requestError}</p>}
           {!query.trim() ? (
             <div className="py-10 text-center text-xs text-white/35">
               Escribe para buscar instantáneamente en tu biblioteca Navidrome.
@@ -111,6 +140,25 @@ export function CommandSearch({
             </div>
           ) : (
             <div className="space-y-4">
+              {catalog.length > 0 && (
+                <section className="space-y-1">
+                  <h3 className="px-2 text-xs font-semibold text-white/50">Disponibles para descargar</h3>
+                  {catalog.map(item => (
+                    <div key={item.id} className="flex items-center gap-3 rounded-xl bg-white/[0.04] px-3 py-2">
+                      <Music2 className="h-4 w-4 shrink-0 text-white/40" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm">{item.title}</div>
+                        <div className="truncate text-xs text-white/55">{item.artist}</div>
+                      </div>
+                      <button type="button" disabled={Boolean(requests[item.id])}
+                        onClick={() => void request(item)}
+                        className="min-h-10 shrink-0 rounded-full bg-white/10 px-3 text-xs font-medium disabled:opacity-60">
+                        {requests[item.id] === "sent" ? "Solicitada" : requests[item.id] === "pending" ? "Enviando…" : "Descargar"}
+                      </button>
+                    </div>
+                  ))}
+                </section>
+              )}
               {results.artists.length > 0 && (
                 <div>
                   <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
@@ -187,7 +235,7 @@ export function CommandSearch({
               {results.songs.length > 0 && (
                 <div>
                   <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
-                    <Music2 className="h-3 w-3" /> Canciones
+                    <Music2 className="h-3 w-3" /> En tu biblioteca
                   </div>
                   <div className="space-y-0.5">
                     {results.songs.map((song, idx) => (

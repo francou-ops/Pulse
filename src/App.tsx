@@ -292,14 +292,25 @@ export function App() {
   const started = useRef(0);
   useEffect(() => {
     if (!connection?.connected) return;
-    api.listDownloads().then(items => setSaved(new Map(items.map(t => [t.song.id,t.song.albumId])))).catch(() => {});
+    let active = true;
+    const refreshDownloads = () => {
+      api.listDownloads().then(items => {
+        if (active) setSaved(new Map(items.map(t => [t.song.id, t.song.albumId])));
+      }).catch(() => {});
+    };
+    refreshDownloads();
+    window.addEventListener("downloads-changed", refreshDownloads);
     const stop = listen<[string,number,number|null]>("download-progress", ({payload:[,bytes,total]}) => {
       const speed = bytes / Math.max(.1,(Date.now()-started.current)/1000);
       const remaining = total && speed ? Math.ceil((total-bytes)/speed) : null;
       setProgress(count.current+" en cola · "+(total ? Math.floor(100*bytes/total)+"%" : (bytes/1048576).toFixed(1)+" MB")
         +" · "+Math.round(speed/1024)+" KB/s"+(remaining === null ? "" : " · "+remaining+" s"));
     });
-    return () => { void stop.then(f => f()); };
+    return () => {
+      active = false;
+      window.removeEventListener("downloads-changed", refreshDownloads);
+      void stop.then(f => f());
+    };
   }, [connection?.connected, view.type]);
   function download(song: Song, quality: Parameters<typeof api.downloadSong>[1]) {
     const session = sessionId.current;
@@ -1479,11 +1490,11 @@ export function App() {
                       try { const pl = await api.createPlaylist(name,[]); setPlaylists(old => [...old,pl]); setCreating(false); }
                       catch(err) { showToast(String(err)); }
                     }}>
-                      <input autoFocus required name="name" className="min-w-0 flex-1 rounded-lg bg-white/10 p-3" placeholder="Nombre de la playlist"/>
+                      <input required name="name" className="min-w-0 flex-1 rounded-lg bg-white/10 p-3" placeholder="Nombre de la playlist"/>
                       <button>Crear</button>
                     </form>}
                     <div className="flex flex-wrap gap-2 md:hidden">
-                      {navItems.slice(1).filter(t => t.id !== "playlists").map(t =>
+                      {navItems.slice(1).filter(t => t.id !== "playlists" && t.id !== "request").map(t =>
                         <button key={t.id} className="rounded-full bg-white/10 px-3 py-2 text-sm" onClick={() => navigate({type:t.id} as ViewState)}>{t.label}</button>)}
                     </div>
                     {playlists.length === 0 ? (
@@ -1766,7 +1777,7 @@ export function App() {
       {/* Cmd+K Search Modal */}
       {showSearch && (
         <CommandSearch
-          browse={(type,query) => { setShowSearch(false); navigate(type === "request" ? {type,query} : {type}); }}
+          canRequest={Boolean(config?.musicReqUrl?.trim())}
           onClose={() => setShowSearch(false)}
           onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}
