@@ -57,17 +57,33 @@ export function PlayerBar({
 }: PlayerBarProps) {
   const song = playback.currentSong;
   const barRef = useRef<HTMLDivElement | null>(null);
+  const pendingSeekRef = useRef<{ target: number; until: number } | null>(null);
   const [seeking, setSeeking] = useState(false);
   const [draftPos, setDraftPos] = useState(0);
   const [mutedPrev, setMutedPrev] = useState(0.8);
 
   const duration = playback.durationSecs > 0 ? playback.durationSecs : song?.duration || 0;
-  const displayedPos = seeking ? draftPos : playback.positionSecs;
+  const pendingSeek = pendingSeekRef.current;
+  const holdPending =
+    !seeking &&
+    pendingSeek !== null &&
+    Date.now() < pendingSeek.until &&
+    Math.abs(playback.positionSecs - pendingSeek.target) > 1.5;
+
+  const displayedPos = seeking
+    ? draftPos
+    : holdPending
+      ? pendingSeek.target
+      : playback.positionSecs;
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (displayedPos / duration) * 100)) : 0;
   const badge = formatAudioBadge(song, playback.qualityLabel);
 
   useEffect(() => {
-    if (!seeking) {
+    const p = pendingSeekRef.current;
+    if (p && (Date.now() >= p.until || Math.abs(playback.positionSecs - p.target) <= 1.5)) {
+      pendingSeekRef.current = null;
+    }
+    if (!seeking && !pendingSeekRef.current) {
       setDraftPos(playback.positionSecs);
     }
   }, [playback.positionSecs, seeking]);
@@ -105,19 +121,26 @@ export function PlayerBar({
 
   function handleSeekPointerDown(e: PointerEvent<HTMLDivElement>) {
     if (!song || duration <= 0) return;
+    e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    pendingSeekRef.current = null;
     setSeeking(true);
     setDraftPos(calcSeekSeconds(e.clientX));
   }
 
   function handleSeekPointerMove(e: PointerEvent<HTMLDivElement>) {
     if (!seeking || !song) return;
+    e.preventDefault();
     setDraftPos(calcSeekSeconds(e.clientX));
   }
 
   function handleSeekPointerUp(e: PointerEvent<HTMLDivElement>) {
     if (!seeking || !song) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
     const target = calcSeekSeconds(e.clientX);
+    pendingSeekRef.current = { target, until: Date.now() + 650 };
     setSeeking(false);
     setDraftPos(target);
     onSeek(target);
@@ -322,12 +345,17 @@ export function PlayerBar({
             </div>
             {song && (
               <div
-                className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.55)] ${
+                className={`pointer-events-none absolute top-1/2 h-3 w-3 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.55)] ${
                   seeking
-                    ? "scale-110 opacity-100"
-                    : "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100 transition-opacity"
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 transition-opacity"
                 }`}
-                style={{ left: `${progressPct}%` }}
+                style={{
+                  left: `${progressPct}%`,
+                  transform: seeking
+                    ? "translate3d(-50%, -50%, 0) scale(1.12)"
+                    : "translate3d(-50%, -50%, 0) scale(1)",
+                }}
               />
             )}
           </div>
