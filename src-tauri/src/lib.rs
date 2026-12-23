@@ -199,6 +199,28 @@ fn update_settings(
 }
 
 #[tauri::command]
+fn set_quality_live(
+    streaming_quality: StreamingQuality,
+    apply_now: bool,
+    state: State<'_, AppState>,
+) -> Result<AppConfig, String> {
+    let mut cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    cfg.streaming_quality = streaming_quality.clone();
+    config::save_config(&cfg)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = cfg.clone();
+    }
+    if apply_now {
+        state
+            .audio
+            .send(AudioCommand::ReloadCurrentWithQuality(streaming_quality));
+    } else {
+        state.audio.send(AudioCommand::SetQuality(streaming_quality));
+    }
+    Ok(cfg)
+}
+
+#[tauri::command]
 async fn ping_server(state: State<'_, AppState>) -> Result<String, String> {
     let client = get_client(&state)?;
     client.ping().await
@@ -531,6 +553,7 @@ pub fn run() {
             connect_server,
             logout,
             update_settings,
+            set_quality_live,
             ping_server,
             get_home,
             get_albums,

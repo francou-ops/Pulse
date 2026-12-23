@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
 import {
+  Check,
   Heart,
   ListMusic,
   Loader2,
@@ -14,14 +15,27 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import type { PlaybackState, RepeatMode, Song } from "../types";
+import type { PlaybackState, RepeatMode, Song, StreamingQuality } from "../types";
 import { formatAudioBadge, formatDuration } from "../utils";
 import { CoverArt } from "./CoverArt";
+
+const QUALITY_OPTIONS: {
+  value: StreamingQuality;
+  label: string;
+  desc: string;
+}[] = [
+  { value: "original", label: "Original", desc: "FLAC / sin transcodificar" },
+  { value: "mp3_320", label: "MP3 320", desc: "Alta calidad" },
+  { value: "mp3_192", label: "MP3 192", desc: "Equilibrado (Tailscale)" },
+  { value: "opus_160", label: "Opus 160", desc: "Eficiente y nítido" },
+];
 
 interface PlayerBarProps {
   playback: PlaybackState;
   showLyrics: boolean;
   showQueue: boolean;
+  currentQuality: StreamingQuality;
+  onSelectQuality: (quality: StreamingQuality, applyNow: boolean) => void;
   onTogglePause: () => void;
   onNext: () => void;
   onPrev: () => void;
@@ -41,6 +55,8 @@ export function PlayerBar({
   playback,
   showLyrics,
   showQueue,
+  currentQuality,
+  onSelectQuality,
   onTogglePause,
   onNext,
   onPrev,
@@ -57,10 +73,13 @@ export function PlayerBar({
 }: PlayerBarProps) {
   const song = playback.currentSong;
   const barRef = useRef<HTMLDivElement | null>(null);
+  const qualityMenuRef = useRef<HTMLDivElement | null>(null);
   const pendingSeekRef = useRef<{ target: number; until: number } | null>(null);
   const [seeking, setSeeking] = useState(false);
   const [draftPos, setDraftPos] = useState(0);
   const [mutedPrev, setMutedPrev] = useState(0.8);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [applyNow, setApplyNow] = useState(false);
 
   const duration = playback.durationSecs > 0 ? playback.durationSecs : song?.duration || 0;
   const pendingSeek = pendingSeekRef.current;
@@ -87,6 +106,27 @@ export function PlayerBar({
       setDraftPos(playback.positionSecs);
     }
   }, [playback.positionSecs, seeking]);
+
+  useEffect(() => {
+    if (!qualityOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setQualityOpen(false);
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (
+        qualityMenuRef.current &&
+        !qualityMenuRef.current.contains(e.target as Node)
+      ) {
+        setQualityOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onClickOutside);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onClickOutside);
+    };
+  }, [qualityOpen]);
 
   const nextRepeat: RepeatMode =
     playback.repeat === "off"
@@ -192,19 +232,87 @@ export function PlayerBar({
                   {song.title}
                 </button>
                 {badge && (
-                  <span
-                    title={`Calidad confirmada: ${badge.format} ${badge.detail}`.trim()}
-                    className="shrink-0 inline-flex items-center gap-1 rounded border border-white/[0.12] bg-white/[0.06] px-1.5 py-[1px] text-[9.5px] font-semibold tracking-wide text-white/85 tabular-nums"
-                  >
-                    <span style={{ color: "rgb(var(--accent-rgb))" }}>
-                      {badge.format}
-                    </span>
-                    {badge.detail && (
-                      <span className="text-white/55 font-medium">
-                        {badge.detail}
+                  <div ref={qualityMenuRef} className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setQualityOpen((p) => !p)}
+                      title={`Calidad: ${badge.format} ${badge.detail} (clic para cambiar)`.trim()}
+                      className="inline-flex items-center gap-1 rounded border border-white/[0.12] bg-white/[0.06] px-1.5 py-[1px] text-[9.5px] font-semibold tracking-wide text-white/85 tabular-nums transition hover:border-white/25 hover:bg-white/[0.12]"
+                    >
+                      <span style={{ color: "rgb(var(--accent-rgb))" }}>
+                        {badge.format}
                       </span>
+                      {badge.detail && (
+                        <span className="text-white/55 font-medium">
+                          {badge.detail}
+                        </span>
+                      )}
+                    </button>
+
+                    {qualityOpen && (
+                      <div className="absolute bottom-[calc(100%+12px)] left-0 z-50 w-[236px] rounded-xl border border-white/[0.11] bg-[#16161F]/95 p-2 shadow-[0_18px_48px_-10px_rgba(0,0,0,0.85)] backdrop-blur-2xl animate-fade-in">
+                        <div className="px-2 pb-1.5 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-white/40">
+                          Calidad de audio
+                        </div>
+                        <div className="space-y-0.5">
+                          {QUALITY_OPTIONS.map((opt) => {
+                            const selected = currentQuality === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => {
+                                  onSelectQuality(opt.value, applyNow);
+                                  setQualityOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
+                                  selected
+                                    ? "bg-white/[0.1] text-white"
+                                    : "text-white/75 hover:bg-white/[0.06] hover:text-white"
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold leading-tight">
+                                    {opt.label}
+                                  </div>
+                                  <div className="text-[10.5px] text-white/40">
+                                    {opt.desc}
+                                  </div>
+                                </div>
+                                {selected && (
+                                  <Check
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    style={{ color: "rgb(var(--accent-rgb))" }}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="my-1.5 border-t border-white/[0.08]" />
+
+                        <label className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 transition hover:bg-white/[0.05]">
+                          <div>
+                            <div className="text-[11.5px] font-medium text-white/85">
+                              Aplicar ahora
+                            </div>
+                            <div className="text-[10px] text-white/40">
+                              {applyNow
+                                ? "Recarga en el segundo actual"
+                                : "Desde la siguiente canción"}
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={applyNow}
+                            onChange={(e) => setApplyNow(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-violet-500"
+                          />
+                        </label>
+                      </div>
                     )}
-                  </span>
+                  </div>
                 )}
               </div>
               <button

@@ -1202,6 +1202,20 @@ export function App() {
         playback={playback}
         showLyrics={showLyrics}
         showQueue={showQueue}
+        currentQuality={config?.streamingQuality || "original"}
+        onSelectQuality={async (quality, applyNow) => {
+          try {
+            const updated = await api.setQualityLive(quality, applyNow);
+            setConfig(updated);
+            showToast(
+              applyNow
+                ? "Cambiando calidad en vivo…"
+                : "Calidad aplicada en la siguiente canción"
+            );
+          } catch (err) {
+            showToast(typeof err === "string" ? err : String(err));
+          }
+        }}
         onTogglePause={() => api.togglePause()}
         onNext={() => api.nextTrack()}
         onPrev={() => api.prevTrack()}

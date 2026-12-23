@@ -92,6 +92,11 @@ export const api = {
       musicReqUrl,
       musicReqApiKey,
     }),
+  setQualityLive: (streamingQuality: StreamingQuality, applyNow: boolean) =>
+    invoke<AppConfig>("set_quality_live", {
+      streamingQuality,
+      applyNow,
+    }),
   pingServer: () => invoke<string>("ping_server"),
   getHome: () => invoke<HomeData>("get_home"),
   getAlbums: (listType = "alphabeticalByName", size = 100, offset = 0) =>

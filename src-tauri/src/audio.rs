@@ -22,6 +22,7 @@ impl AsRef<[u8]> for SharedBytes {
 pub enum AudioCommand {
     SetClient(Option<SubsonicClient>),
     SetQuality(StreamingQuality),
+    ReloadCurrentWithQuality(StreamingQuality),
     SetScrobbleEnabled(bool),
     PlayQueue { songs: Vec<Song>, start_index: usize },
     PlayQueueIndex(usize),
@@ -101,6 +102,7 @@ impl AudioEngine {
                 let mut last_emit = Instant::now();
                 let mut last_media_push = Instant::now();
                 let mut last_now_playing = Instant::now();
+                let mut pending_quality_swap: Option<(u64, f64, bool, String)> = None;
 
                 // Channel for async audio fetch results
                 let (fetch_tx, mut fetch_rx) =
@@ -296,6 +298,30 @@ impl AudioEngine {
                                         prefetched = None;
                                         pending_prefetch = None;
                                         if st.current_song.is_none() {
+                                            st.quality_label = quality.display_label().to_string();
+                                            emit_state(&app, &st);
+                                        }
+                                    }
+                                    AudioCommand::ReloadCurrentWithQuality(q) => {
+                                        quality = q.clone();
+                                        prefetched = None;
+                                        pending_prefetch = None;
+                                        if let (Some(c), Some(ref song)) = (client.clone(), st.current_song.clone()) {
+                                            load_generation = load_generation.wrapping_add(1);
+                                            let gen = load_generation;
+                                            let pos = current_position(&st, track_start_offset, track_play_instant);
+                                            let was_playing = st.is_playing;
+                                            pending_quality_swap = Some((gen, pos, was_playing, q.display_label().to_string()));
+                                            st.is_loading = true;
+                                            emit_state(&app, &st);
+
+                                            let tx_res = fetch_tx.clone();
+                                            let sid = song.id.clone();
+                                            rt.spawn(async move {
+                                                let res = c.fetch_audio_bytes(&sid, &q).await.map(Arc::new);
+                                                let _ = tx_res.send((gen, sid, res));
+                                            });
+                                        } else {
                                             st.quality_label = quality.display_label().to_string();
                                             emit_state(&app, &st);
                                         }
@@ -636,6 +662,17 @@ impl AudioEngine {
                                 let Ok(mut st) = state_thread.lock() else { continue; };
                                 match res {
                                     Ok(bytes) => {
+                                        let swap_info = pending_quality_swap
+                                            .take()
+                                            .filter(|(swap_gen, _, _, _)| *swap_gen == gen);
+
+                                        if swap_info.is_some() {
+                                            if let Some(old_sink) = sink.as_ref() {
+                                                old_sink.stop();
+                                            }
+                                            sink = None;
+                                        }
+
                                         if let Err(e) = ensure_sink(&mut stream_pair, &mut sink, st.volume) {
                                             st.is_loading = false;
                                             st.is_playing = false;
@@ -645,31 +682,62 @@ impl AudioEngine {
                                         }
                                         if let Some(s) = sink.as_ref() {
                                             match Decoder::new(Cursor::new(SharedBytes(Arc::clone(&bytes)))) {
-                                                Ok(decoder) => {
+                                                Ok(mut decoder) => {
                                                     if let Some(dur) = decoder.total_duration() {
                                                         st.duration_secs = dur.as_secs_f64();
                                                     }
-                                                    s.append(decoder);
-                                                    s.play();
-                                                    current_bytes = Some((song_id.clone(), bytes));
-                                                    st.is_loading = false;
-                                                    st.is_playing = true;
-                                                    st.error = None;
-                                                    track_start_offset = 0.0;
-                                                    track_play_instant = Some(Instant::now());
-                                                    media.update_playback(true, 0.0);
-
-                                                    if scrobble_enabled {
-                                                        if let Some(c) = client.clone() {
-                                                            let sid = song_id.clone();
-                                                            rt.spawn(async move {
-                                                                let _ = c.scrobble(&sid, false).await;
-                                                            });
+                                                    if let Some((_, target_pos, was_playing, label)) = swap_info {
+                                                        let clamped = if st.duration_secs > 0.0 {
+                                                            target_pos.clamp(0.0, (st.duration_secs - 0.2).max(0.0))
+                                                        } else {
+                                                            target_pos.max(0.0)
+                                                        };
+                                                        let target_dur = Duration::from_secs_f64(clamped);
+                                                        if decoder.try_seek(target_dur).is_ok() {
+                                                            s.append(decoder);
+                                                        } else {
+                                                            s.append(decoder.skip_duration(target_dur));
                                                         }
-                                                    }
+                                                        if was_playing {
+                                                            s.play();
+                                                            track_play_instant = Some(Instant::now());
+                                                        } else {
+                                                            s.pause();
+                                                            track_play_instant = None;
+                                                        }
+                                                        current_bytes = Some((song_id.clone(), bytes));
+                                                        st.quality_label = label;
+                                                        st.is_loading = false;
+                                                        st.is_playing = was_playing;
+                                                        st.error = None;
+                                                        track_start_offset = clamped;
+                                                        st.position_secs = clamped;
+                                                        media.update_playback(was_playing, clamped);
+                                                        spawn_prefetch(&st, &client, &quality, &mut pending_prefetch, &rt);
+                                                    } else {
+                                                        s.append(decoder);
+                                                        s.play();
+                                                        current_bytes = Some((song_id.clone(), bytes));
+                                                        st.is_loading = false;
+                                                        st.is_playing = true;
+                                                        st.error = None;
+                                                        track_start_offset = 0.0;
+                                                        track_play_instant = Some(Instant::now());
+                                                        media.update_playback(true, 0.0);
 
-                                                    // Pre-fetch next track for gapless transition
-                                                    spawn_prefetch(&st, &client, &quality, &mut pending_prefetch, &rt);
+                                                        if scrobble_enabled {
+                                                            if let Some(c) = client.clone() {
+                                                                let sid = song_id.clone();
+                                                                last_now_playing = Instant::now();
+                                                                rt.spawn(async move {
+                                                                    let _ = c.scrobble(&sid, false).await;
+                                                                });
+                                                            }
+                                                        }
+
+                                                        // Pre-fetch next track for gapless transition
+                                                        spawn_prefetch(&st, &client, &quality, &mut pending_prefetch, &rt);
+                                                    }
                                                 }
                                                 Err(e) => {
                                                     st.is_loading = false;
