@@ -2,6 +2,14 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.1.1] - 2026-12-23
+
+### Mejoras
+- **Firma de código ad-hoc en macOS Apple Silicon (`aarch64`):** `Pulse.app` ahora se firma automáticamente con `APPLE_SIGNING_IDENTITY="-"` y se verifica con `codesign --verify --deep --strict` antes de empaquetar el `.dmg`. Esto evita el error de *"la app está dañada"* al descargarla.
+- **Soporte listo para Developer ID y notarización:** el workflow `build.yml` ya acepta los secrets de Apple (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`) para firmar y notarizar automáticamente sin cambios de código.
+
+> **Nota para macOS:** al no contar aún con certificado Apple Developer ID (notarización), la primera vez que abras la app puedes autorizarla desde **Ajustes del Sistema → Privacidad y seguridad → Abrir de todos modos**.
+
 ## [v0.1.0] - 2026-12-23
 
 ### Descargas
