@@ -94,7 +94,19 @@ jobs:
           ET.fromstring(xml)
           with open(path, "w", encoding="utf-8") as f:
               f.write(xml)
-          print("AndroidManifest.xml validated OK")
+          # Android Auto declaration
+          import os
+          xml_dir = "src-tauri/gen/android/app/src/main/res/xml"
+          os.makedirs(xml_dir, exist_ok=True)
+          with open(os.path.join(xml_dir, "automotive_app_desc.xml"), "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<automotiveApp>\n    <uses name="media" />\n</automotiveApp>\n')
+          if "com.google.android.gms.car.application" not in xml:
+              meta = '        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />\n'
+              xml = xml.replace("</application>", f"{meta}    </application>", 1)
+              ET.fromstring(xml)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(xml)
+          print("AndroidManifest.xml + Android Auto metadata validated OK")
           PY
 
       - name: Decode upload keystore (if configured)

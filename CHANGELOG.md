@@ -2,6 +2,13 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.20] - 2026-12-23
+
+### Nuevas funciones
+- **Now Playing expandido móvil (`MobileNowPlaying.tsx`):** hoja a pantalla completa con portada grande, barra de progreso, controles completos, selector de calidad, letras, descargar y favoritos.
+- **Pulse Connect UI (`ConnectModal.tsx`):** modal para ver dispositivos activos (Mac ↔ Android) y enviar comandos remotos (`play`, `pause`, `next`, `prev`).
+- **Android Auto metadata:** añadido `res/xml/automotive_app_desc.xml` y `<meta-data android:name="com.google.android.gms.car.application">` en `AndroidManifest.xml`.
+
 ## [v0.3.19] - 2026-12-23
 
 ### Nuevas funciones
