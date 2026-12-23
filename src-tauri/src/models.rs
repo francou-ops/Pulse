@@ -6,6 +6,7 @@ pub enum StreamingQuality {
     Original,
     Mp3_320,
     Mp3_192,
+    #[serde(rename = "opus_160", alias = "opus160")]
     Opus160,
 }
 
