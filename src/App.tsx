@@ -224,14 +224,16 @@ export function App() {
   latest.current = playback;
   const [albumGenre, setAlbumGenre] = useState("");
   const [creating, setCreating] = useState(false);
-  const [saved, setSaved] = useState(new Set<string>());
+  const [saved, setSaved] = useState(new Map<string,string | null>());
+  const albumCounts = new Map<string,number>();
+  for (const id of saved.values()) if (id) albumCounts.set(id,(albumCounts.get(id) || 0)+1);
   const [progress, setProgress] = useState("");
   const tail = useRef(Promise.resolve());
   const count = useRef(0);
   const started = useRef(0);
   useEffect(() => {
     if (!connection?.connected) return;
-    api.listDownloads().then(items => setSaved(new Set(items.map(t => t.song.id)))).catch(() => {});
+    api.listDownloads().then(items => setSaved(new Map(items.map(t => [t.song.id,t.song.albumId])))).catch(() => {});
     const stop = listen<[string,number,number|null]>("download-progress", ({payload:[,bytes,total]}) => {
       const speed = bytes / Math.max(.1,(Date.now()-started.current)/1000);
       const remaining = total && speed ? Math.ceil((total-bytes)/speed) : null;
@@ -246,11 +248,17 @@ export function App() {
       started.current = Date.now();
       setProgress(count.current+" en cola · "+song.title);
       await api.downloadSong(song,quality);
-      setSaved(old => new Set(old).add(song.id));
+      setSaved(old => new Map(old).set(song.id,song.albumId));
       window.dispatchEvent(new Event("downloads-changed"));
     }).finally(() => { if (--count.current === 0) setProgress(""); });
     tail.current = job.catch(() => {});
     return job;
+  }
+
+  async function downloadAlbum(songs: Song[]) {
+    const jobs = await Promise.allSettled(songs.map(song => download(song,config?.downloadQuality)));
+    const ok = jobs.filter(j => j.status === "fulfilled").length;
+    showToast(`Descargadas ${ok}/${songs.length} canciones`);
   }
 
   // Pulse Connect: 5s heartbeat + 2s remote command polling
@@ -426,6 +434,16 @@ export function App() {
     };
   }, [connection?.connected, goBack, goForward]);
 
+  const allAlbums = useCallback(async () => {
+    const items = new Map<string,Album>();
+    for (;;) {
+      const page = await api.getAlbums("alphabeticalByName",500,items.size);
+      const before = items.size;
+      page.forEach(a => items.set(a.id,a));
+      if (page.length < 500 || before === items.size) return [...items.values()];
+    }
+  }, []);
+
   const loadViewData = useCallback(async (target: ViewState) => {
     setViewLoading(true);
     setViewError(null);
@@ -435,7 +453,8 @@ export function App() {
           setHome(await api.getHome());
           break;
         case "albums":
-          setAlbums(await api.getAlbums("alphabeticalByName", 150, 0));
+          setAlbumGenre("");
+          setAlbums(await allAlbums());
           break;
         case "album":
           setAlbumDetail(await api.getAlbum(target.id));
@@ -476,7 +495,7 @@ export function App() {
       await api.pingServer();
       const [h, a] = await Promise.all([
         api.getHome(),
-        api.getAlbums("alphabeticalByName", 150, 0),
+        allAlbums(),
       ]);
       setHome(h);
       setAlbums(a);
@@ -609,6 +628,15 @@ export function App() {
           onClick: () => api.playQueue([song], 0),
         },
         {
+          id: "download-song",
+          label: saved.has(song.id) ? "Descargar de nuevo" : "Descargar",
+          icon: <Download size={15}/>,
+          onClick: async () => {
+            try { await download(song,config?.downloadQuality); showToast("Descargada · "+song.title); }
+            catch(e) { showToast(String(e)); }
+          },
+        },
+        {
           id: "play-next",
           label: "Reproducir siguiente",
           icon: <ListEnd className="h-3.5 w-3.5" />,
@@ -694,6 +722,15 @@ export function App() {
           label: "Reproducir álbum",
           icon: <Play className="h-3.5 w-3.5 fill-current" />,
           onClick: () => handlePlayAlbum(album.id),
+        },
+        {
+          id: "download-album",
+          label: "Descargar álbum",
+          icon: <Download size={15}/>,
+          onClick: async () => {
+            try { await downloadAlbum(await resolveAlbumSongs(album)); }
+            catch(e) { showToast(String(e)); }
+          },
         },
         {
           id: "shuffle-album",
@@ -890,7 +927,7 @@ export function App() {
           <nav className="flex-1 space-y-1 px-2.5 overflow-y-auto">
             {sidebarOpen && (
               <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-white/30">
-                Biblioteca
+                Explorar
               </div>
             )}
             {navItems.map((item) => {
@@ -901,8 +938,14 @@ export function App() {
                 (item.id === "artists" && view.type === "artist") ||
                 (item.id === "playlists" && view.type === "playlist");
               return (
+                <div key={item.id}>
+                  {sidebarOpen && (item.id === "albums" || item.id === "request") && (
+                    <div className="px-2.5 pb-1 pt-5 text-[11px] font-semibold text-white/45">
+                      {item.id === "albums" ? "Biblioteca" : "Servicios"}
+                    </div>
+                  )}
                 <button
-                  key={item.id}
+                  title={item.label}
                   onClick={() => navigate({ type: item.id } as ViewState)}
                   className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition ${
                     active
@@ -917,7 +960,7 @@ export function App() {
                     }
                   />
                   {sidebarOpen && <span className="truncate">{item.label}</span>}
-                </button>
+                </button></div>
               );
             })}
           </nav>
@@ -1006,7 +1049,7 @@ export function App() {
           </header>
 
           {/* Scrollable View Body */}
-          <div className="relative z-10 flex-1 overflow-y-auto px-7 pb-8">
+          <div className="relative z-10 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 md:px-7 pb-8">
             {viewError && (
               <div className="mb-5 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
                 {viewError}
@@ -1074,6 +1117,7 @@ export function App() {
                       {albums.filter(a => !albumGenre || a.genre?.trim() === albumGenre).map((album) => (
                         <AlbumCard
                           key={album.id}
+                          downloaded={album.songCount>0 && albumCounts.get(album.id) === album.songCount}
                           album={album}
                           onOpen={() =>
                             navigate({ type: "album", id: album.id })
@@ -1102,7 +1146,7 @@ export function App() {
                         rounded="rounded-2xl"
                         className="h-48 w-48 sm:h-52 sm:w-52 shrink-0 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.75)] ring-1 ring-white/10"
                       />
-                      <div className="min-w-0 flex-1 space-y-2">
+                      <div className="w-full min-w-0 sm:flex-1 space-y-2">
                         <div className="text-[11px] font-semibold uppercase tracking-widest text-white/45">
                           Álbum
                         </div>
@@ -1156,14 +1200,7 @@ export function App() {
                             Aleatorio
                           </button>
                           <button
-                            onClick={async () => {
-                              if (albumDetail.songs.length === 0) return;
-                              const q = config?.downloadQuality || "mp3_320";
-                              showToast(`Descargando ${albumDetail.songs.length} canciones (${q})…`);
-                              const jobs = await Promise.allSettled(albumDetail.songs.map(s => download(s,q)));
-                              const ok = jobs.filter(j => j.status === "fulfilled").length;
-                              showToast(`Descargadas ${ok}/${albumDetail.songs.length} canciones offline`);
-                            }}
+                            onClick={() => downloadAlbum(albumDetail.songs)}
                             title="Descargar álbum offline"
                             className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
                           >
@@ -1630,7 +1667,7 @@ export function App() {
         ].map((tab) => {
           const Icon = tab.icon;
           const active =
-            (tab.id === "home" && view.type === "home") ||
+            (tab.id === "home" && !showSearch && view.type === "home") ||
             (tab.id === "search" && (showSearch || view.type === "request")) ||
             (tab.id === "playlists" && !showSearch && !["home","request"].includes(view.type));
           return (
@@ -1769,11 +1806,12 @@ function AlbumSection({
 }
 
 function AlbumCard({
-  album,
+  downloaded, album,
   onOpen,
   onPlay,
   onOpenMenu,
 }: {
+  downloaded?: boolean;
   album: Album;
   onOpen: () => void;
   onPlay: () => void;
@@ -1820,7 +1858,7 @@ function AlbumCard({
       </div>
       <div className="mt-2.5 px-0.5">
         <div className="truncate text-[13.5px] font-medium text-white/95">
-          {album.name}
+          {downloaded && <span title="Descargado" className="text-emerald-400">✓ </span>}{album.name}
         </div>
         <div className="truncate text-xs text-white/45">
           {album.artist}

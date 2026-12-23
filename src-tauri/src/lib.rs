@@ -12,7 +12,7 @@ mod subsonic;
 
 use audio::{AudioCommand, AudioEngine};
 use cache::DiskCache;
-use downloads::{DownloadStore, DownloadedTrack};
+use downloads::DownloadedTrack;
 use models::{
     Album, AlbumDetail, AppConfig, Artist, ArtistDetail, CacheStats, ConnectionStatus,
     CoverArtPayload, HomeData, LyricsPayload, MusicReqJob, MusicReqRequestBody,
@@ -29,7 +29,6 @@ struct AppState {
     client: Mutex<Option<SubsonicClient>>,
     music_req: MusicReqClient,
     cache: Arc<DiskCache>,
-    downloads: Arc<DownloadStore>,
     audio: AudioEngine,
 }
 
@@ -95,7 +94,7 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
                 error: None,
             })
         }
-        Err(_) if !state.downloads.list().is_empty() => {
+        Err(_) if !client.downloads.list().is_empty() => {
             state.audio.send(AudioCommand::SetClient(Some(client.clone())));
             *state.client.lock().map_err(|_| "Sesión bloqueada")? = Some(client);
             Ok(ConnectionStatus { connected: true, server_url: Some(server_url), username: Some(username),
@@ -319,11 +318,11 @@ async fn get_cover_art(
     state: State<'_, AppState>,
 ) -> Result<CoverArtPayload, String> {
     let sz = size.unwrap_or(500);
-    let cache_key = format!("{cover_id}_{sz}");
+    let client = get_client(&state)?;
+    let cache_key = format!("{}_{cover_id}_{sz}",client.account);
     if let Some(hit) = state.cache.get_cover(&cache_key) {
         return Ok(hit);
     }
-    let client = get_client(&state)?;
     let (bytes, mime) = client.fetch_cover_art(&cover_id, sz).await?;
     Ok(state.cache.put_cover(&cache_key, &bytes, &mime))
 }
@@ -597,7 +596,7 @@ async fn fetch_remote_image(
 
 #[tauri::command]
 fn list_downloads(state: State<'_, AppState>) -> Vec<DownloadedTrack> {
-    state.downloads.list()
+    get_client(&state).map(|c| c.downloads.list()).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -619,17 +618,17 @@ async fn download_song(
     let bytes = client.fetch_with_progress(&song.id, &chosen_quality, |received,total| {
         let _ = app.emit("download-progress", (&song.id, received, total));
     }).await?;
-    state.downloads.save_track(song, chosen_quality, &bytes)
+    client.downloads.save_track(song, chosen_quality, &bytes)
 }
 
 #[tauri::command]
 fn delete_download(state: State<'_, AppState>, song_id: String) -> Result<(), String> {
-    state.downloads.delete(&song_id)
+    get_client(&state)?.downloads.delete(&song_id)
 }
 
 #[tauri::command]
 fn clear_downloads(state: State<'_, AppState>) -> Result<(), String> {
-    state.downloads.clear()
+    get_client(&state)?.downloads.clear()
 }
 
 #[tauri::command]
@@ -719,11 +718,10 @@ pub fn run() {
                 .app_cache_dir()
                 .unwrap_or_else(|_| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.pulse.music"));
             let cache = Arc::new(DiskCache::with_base_dir(cache_dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
-            let downloads = Arc::new(DownloadStore::new(data_dir));
             let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let audio = AudioEngine::new(
                 app.handle().clone(),
-                downloads.clone(), cfg.prefer_offline,
+                cfg.prefer_offline,
                 cfg.volume,
                 cfg.streaming_quality.clone(),
             );
@@ -733,7 +731,6 @@ pub fn run() {
                 client: Mutex::new(None),
                 music_req,
                 cache,
-                downloads,
                 audio,
             });
             Ok(())

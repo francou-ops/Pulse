@@ -22,6 +22,8 @@ pub struct SubsonicAuth {
 pub struct SubsonicClient {
     http: Client,
     auth: SubsonicAuth,
+    pub downloads: std::sync::Arc<crate::downloads::DownloadStore>,
+    pub account: String,
 }
 
 impl SubsonicClient {
@@ -32,7 +34,19 @@ impl SubsonicClient {
             .user_agent("Pulse/0.1.0")
             .build()
             .map_err(|e| format!("Error inicializando cliente HTTP: {e}"))?;
+        let account = hex::encode(sha2::Sha256::digest(format!("{}\0{}",server_url.trim_end_matches('/'),username)));
+        let base = crate::config::config_dir()?;
+        let scoped = base.join("accounts").join(&account);
+        let previous = crate::config::load_config();
+        let legacy = base.join("downloads");
+        if previous.username.as_ref() == Some(&username) && previous.server_url.as_ref() == Some(&server_url)
+            && legacy.join("index.json").is_file() && !scoped.join("downloads").exists() {
+            std::fs::create_dir_all(&scoped).and_then(|_|std::fs::rename(&legacy,scoped.join("downloads")))
+                .map_err(|e|format!("Error migrando descargas: {e}"))?;
+        }
         Ok(Self {
+            account,
+            downloads: std::sync::Arc::new(crate::downloads::DownloadStore::new(scoped)),
             http,
             auth: SubsonicAuth {
                 server_url: server_url.trim_end_matches('/').to_string(),
@@ -361,18 +375,6 @@ impl SubsonicClient {
                 .await?;
         }
         Ok(())
-    }
-
-    pub fn cover_art_url(&self, cover_id: &str, size: u32) -> String {
-        let mut params = self.auth_params();
-        params.push(("id".to_string(), cover_id.to_string()));
-        params.push(("size".to_string(), size.to_string()));
-        let query = params
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        format!("{}/rest/getCoverArt.view?{query}", self.auth.server_url)
     }
 
     pub async fn fetch_cover_art(&self, cover_id: &str, size: u32) -> Result<(Vec<u8>, String), String> {

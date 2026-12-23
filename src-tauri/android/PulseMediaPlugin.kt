@@ -37,6 +37,26 @@ private object Player {
 @TauriPlugin
 class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
     @Command
+    fun prepareDiscovery(call: Invoke) {
+        host.runOnUiThread {
+            val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+            if (Build.VERSION.SDK_INT >= 37 && host.applicationInfo.targetSdkVersion >= 37 &&
+                host.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                host.requestPermissions(arrayOf(permission), 715)
+                call.reject("Permite el acceso a la red local y vuelve a buscar")
+                return@runOnUiThread
+            }
+            val wifi = host.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            val lock = wifi?.createMulticastLock("pulse:discovery")
+            lock?.acquire()
+            android.os.Handler(host.mainLooper).postDelayed({
+                if (lock?.isHeld == true) lock.release()
+            }, 6000)
+            call.resolve(JSObject())
+        }
+    }
+
+    @Command
     fun artwork(call: Invoke) {
         val data = call.getArgs()
         val raw = Base64.decode(data.getString("image").substringAfter(','), Base64.DEFAULT)

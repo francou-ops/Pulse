@@ -78,6 +78,7 @@ jobs:
           perms = [
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.ACCESS_LOCAL_NETWORK",
               "android.permission.ACCESS_WIFI_STATE",
               "android.permission.CHANGE_WIFI_MULTICAST_STATE",
               "android.permission.FOREGROUND_SERVICE",
@@ -194,6 +195,7 @@ jobs:
               --key-pass "env:KEY_PASS" \
               --out "$OUT" \
               "${APK}.aligned"
+            "$ZIPALIGN" -c -P 16 4 "$OUT"
             "$APKSIGNER" verify --verbose "$OUT"
             rm -f "${APK}.aligned" "$APK"
             echo "Signed and verified APK: $OUT"

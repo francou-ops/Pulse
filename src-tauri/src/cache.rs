@@ -40,6 +40,12 @@ impl DiskCache {
         hex::encode(hasher.finalize())
     }
 
+    pub fn cover_url(&self, key: &str) -> Option<String> {
+        let path = self.covers_dir.join(format!("{}.bin", Self::key_hash(key)));
+        if !path.is_file() {return None;}
+        reqwest::Url::from_file_path(path).ok().map(|u|u.to_string())
+    }
+
     pub fn get_cover(&self, key: &str) -> Option<CoverArtPayload> {
         let hash = Self::key_hash(key);
         let img_path = self.covers_dir.join(format!("{hash}.bin"));
