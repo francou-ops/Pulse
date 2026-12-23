@@ -1,8 +1,8 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        // oboe/cpal require the Android NDK C++ runtime.
-        // Use c++_shared (official NDK recommendation) instead of static linking
-        // to avoid dlopen .init_array SIGSEGV crashes.
+        // oboe/cpal require the Android NDK C++ runtime (c++_shared).
+        // CRITICAL: Put the API 24 directory BEFORE the parent sysroot dir so
+        // the linker resolves libc.so (dynamic Bionic) instead of libc.a (static)!
         if let Ok(ndk_home) = std::env::var("NDK_HOME") {
             let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
             let triple_dir = match arch.as_str() {
@@ -17,12 +17,15 @@ fn main() {
             } else {
                 "linux-x86_64"
             };
-            println!(
-                "cargo:rustc-link-search=native={ndk_home}/toolchains/llvm/prebuilt/{host_tag}/sysroot/usr/lib/{triple_dir}"
+            let base = format!(
+                "{ndk_home}/toolchains/llvm/prebuilt/{host_tag}/sysroot/usr/lib/{triple_dir}"
             );
+            // API-level dir first (contains dynamic libc.so, libm.so, libdl.so)
+            println!("cargo:rustc-link-search=native={base}/24");
+            // Parent dir second (contains libc++_shared.so)
+            println!("cargo:rustc-link-search=native={base}");
         }
         println!("cargo:rustc-link-lib=dylib=c++_shared");
-        println!("cargo:rustc-link-lib=dylib=c");
     }
     tauri_build::build()
 }
