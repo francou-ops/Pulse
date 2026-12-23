@@ -119,6 +119,7 @@ jobs:
       - name: Build Android AAB & APK (aarch64)
         env:
           CARGO_PROFILE_RELEASE_STRIP: "none"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C target-feature=-outline-atomics"
         run: |
           npx tauri android build --target aarch64 --apk --aab
 
