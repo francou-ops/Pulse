@@ -1290,12 +1290,14 @@ export function App() {
                       if (!config) return;
                       const next = { ...config, downloadQuality: q };
                       setConfig(next);
-                      api.updateSettings({
-                        streamingQuality: next.streamingQuality,
-                        lrclibEnabled: next.lrclibEnabled,
-                        scrobbleEnabled: next.scrobbleEnabled,
-                        musicReqUrl: next.musicReqUrl,
-                      }).catch(() => {});
+                      api
+                        .updateSettings(
+                          next.streamingQuality,
+                          next.lrclibEnabled,
+                          next.scrobbleEnabled,
+                          next.musicReqUrl
+                        )
+                        .catch(() => {});
                     }}
                     onTogglePreferOffline={(prefer) => {
                       if (!config) return;
