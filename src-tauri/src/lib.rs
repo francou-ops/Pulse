@@ -616,7 +616,11 @@ pub fn run() {
     builder
         .setup(|app| {
             let cfg = config::load_config();
-            let cache = Arc::new(DiskCache::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.pulse.music"));
+            let cache = Arc::new(DiskCache::with_base_dir(cache_dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
             let data_dir = app
                 .path()
                 .app_data_dir()

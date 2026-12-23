@@ -16,8 +16,12 @@ pub struct DiskCache {
 impl DiskCache {
     pub fn new() -> Result<Self, String> {
         let base = dirs::cache_dir()
-            .ok_or_else(|| "No se pudo determinar el directorio de caché".to_string())?
+            .unwrap_or_else(std::env::temp_dir)
             .join("com.pulse.music");
+        Self::with_base_dir(base)
+    }
+
+    pub fn with_base_dir(base: PathBuf) -> Result<Self, String> {
         let covers_dir = base.join("covers");
         let lyrics_dir = base.join("lyrics");
         fs::create_dir_all(&covers_dir)

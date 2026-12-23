@@ -56,7 +56,7 @@ jobs:
       - name: Initialize Tauri Android project & apply Pulse icon
         run: |
           npx tauri android init --ci
-          npx tauri icon src-tauri/icons/icon.png
+          npx tauri icon src-tauri/icons/pulse.svg
           python3 - <<'PY'
           import re
           import xml.etree.ElementTree as ET
