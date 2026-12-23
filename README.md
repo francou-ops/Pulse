@@ -18,11 +18,15 @@ En **Álbumes**, selecciona un género y abre el disco. La flecha de descarga gu
 
 En Android, **Buscar** incluye canciones descargadas y permite llevar la consulta a **Pedir**. **Tu biblioteca** agrupa favoritos, álbumes, artistas, descargas y playlists. El botón + crea una playlist.
 
-En **Pulse Connect**, «Traer aquí» abre la canción en la última posición comunicada por el otro dispositivo. Pulse solicita la pausa remota cuando comienza la reproducción local. Hace falta el servicio opcional `music-req` para esta función.
+En **Pulse Connect**, abre Pulse en ambos equipos y configura el mismo servicio `music-req` y la misma biblioteca Navidrome. Mientras escuchas, toca un dispositivo de la lista para enviarle la canción y la posición actual. El receptor necesita una versión de Pulse compatible con el traspaso. El origen se pausa cuando el destino informa que empezó a reproducir. «Traer aquí» recupera la canción del equipo indicado. Puedes cambiar el nombre que cada equipo anuncia desde el selector.
 
-**Buscar en red local** descubre receptores Chromecast y UPnP AVTransport mediante mDNS y SSDP. Úsalo en una red de confianza. «Enviar canción» pide un MP3 a Navidrome y sirve esa canción por HTTP local al receptor seleccionado. La dirección temporal caduca en una hora. El receptor necesita conexión directa a Pulse. Puedes reproducir, pausar o detener el envío. Esta función experimental requiere que Pulse permanezca abierto.
+**TV y altavoces en tu red** busca receptores Google Cast y UPnP AVTransport por mDNS y SSDP. Los dos equipos deben compartir una red que permita el descubrimiento local. La TV necesita anunciar uno de esos protocolos. Pulse envía una canción por vez mediante una dirección HTTP temporal, accesible al receptor elegido. Mantén Pulse abierto durante el envío.
 
-El flujo de Android de GitHub Actions incorpora el servicio Kotlin de `src-tauri/android` al proyecto generado. Android Auto puede explorar hasta 100 pistas de la cola actual mientras Pulse está abierto. Inicia una cola desde el teléfono antes de conectar el coche.
+### Probar Android Auto
+
+El APK de GitHub incluye el servicio multimedia. Con el coche estacionado, abre Pulse, inicia sesión y prepara una cola o descarga canciones. Android Auto ofrece **Cola actual** y **Descargas**. Desde la pantalla del coche puedes elegir una pista y usar los controles de reproducción. El coche recibe audio del teléfono mediante Android Auto.
+
+Para el APK instalado fuera de Google Play, activa el modo desarrollador de Android Auto tocando varias veces la versión en sus ajustes. En el menú de desarrollador, habilita **Fuentes desconocidas** si está disponible y vuelve a conectar el teléfono al coche. Consulta también el selector **Personalizar menú de apps** de Android Auto. Si el dispositivo filtra el APK según su origen de instalación, usa una prueba interna de Google Play Console.
 
 ## Cómo conectar Pulse
 

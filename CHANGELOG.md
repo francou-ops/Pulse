@@ -2,6 +2,12 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.25]
+
+- Pulse Connect permite elegir la salida, transferir la canción y su posición y controlar otro equipo desde el selector.
+- La búsqueda local comienza al abrir el selector y consulta más tipos de receptores UPnP.
+- Android Auto muestra la cola y las descargas disponibles en el teléfono.
+
 ## [v0.3.24]
 
 - El reproductor móvil se abre y se cierra con animación. El indicador de posición sigue el dedo y envía un solo salto al soltar.
