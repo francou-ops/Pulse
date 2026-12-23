@@ -1,3 +1,4 @@
+mod lan;
 #[cfg(target_os = "android")]
 mod android;
 mod audio;
@@ -696,6 +697,7 @@ async fn connect_poll_commands(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android::plugin());
@@ -725,6 +727,7 @@ pub fn run() {
                 cfg.volume,
                 cfg.streaming_quality.clone(),
             );
+            app.manage(lan::Devices::default());
             app.manage(AppState {
                 config: Mutex::new(cfg),
                 client: Mutex::new(None),
@@ -738,6 +741,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             restore_session,
+            lan::discover_lan, lan::control_lan,
             connect_server,
             logout,
             update_settings,

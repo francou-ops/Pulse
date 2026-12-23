@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import {
   ArrowDownToLine,
@@ -40,6 +41,22 @@ export function ConnectModal({
   onToast,
   onTransferHere,
 }: ConnectModalProps) {
+  const [lan, setLan] = useState<[string,string][]>([]);
+  const [busy, setBusy] = useState(false);
+  async function local(id?: string, action?: string) {
+    setBusy(true);
+    try {
+      if (id) {
+        await invoke("control_lan",{id,action});
+        onToast("Comando enviado a "+id);
+      } else {
+        const found = await invoke<[string,string][]>("discover_lan");
+        setLan(found);
+        if (!found.length) onToast("No se encontraron receptores en la red local");
+      }
+    } catch(err) { onToast(String(err)); }
+    finally { setBusy(false); }
+  }
   const [devices, setDevices] = useState<ConnectDevice[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -88,7 +105,7 @@ export function ConnectModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-white/10 bg-[#12121A] p-5 shadow-2xl"
+        className="max-h-[90dvh] overflow-y-auto w-full max-w-md rounded-2xl border border-white/10 bg-[#12121A] p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
@@ -118,6 +135,19 @@ export function ConnectModal({
           </div>
         </div>
 
+        <section className="mb-4 space-y-3 border-b border-white/10 pb-4 text-xs">
+          <button className="rounded-full bg-white/10 px-4 py-2" disabled={busy} onClick={() => local()}>
+            {busy ? "Conectando…" : "Buscar en red local · Chromecast y DLNA"}
+          </button>
+          {lan.map(([id,name]) => <div key={id}>
+            <div className="truncate text-white/70">{name} · {id}</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {Object.entries({Load:"Enviar canción",Play:"Reproducir",Pause:"Pausa",Stop:"Parar"}).map(([action,label]) =>
+                <button key={action} className="rounded-lg bg-white/10 p-2" disabled={busy}
+                  onClick={() => local(id,action)}>{label}</button>)}
+            </div>
+          </div>)}
+        </section>
         {devices.length === 0 ? (
           <div className="rounded-xl border border-dashed border-white/10 py-8 text-center text-xs text-white/50">
             No hay dispositivos activos en Pulse Connect.
