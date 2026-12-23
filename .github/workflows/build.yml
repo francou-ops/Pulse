@@ -60,6 +60,8 @@ jobs:
           path: |
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
 
   build-linux:
     runs-on: ubuntu-22.04
@@ -110,6 +112,7 @@ jobs:
           name: Pulse-linux-x64
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
             src-tauri/target/release/bundle/deb/*.deb
 
   release:
@@ -143,6 +146,54 @@ jobs:
           PY
           cat /tmp/release-notes.md
 
+      - name: Generate latest.json for Tauri updater
+        run: |
+          python3 - "${GITHUB_REF_NAME}" "${GITHUB_REPOSITORY}" <<'PY'
+          import datetime, glob, json, os, sys
+
+          tag = sys.argv[1]
+          repo = sys.argv[2]
+          version = tag.lstrip("v")
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          platforms = {}
+
+          mac_tars = sorted(glob.glob("release-artifacts/Pulse-macos-arm64/macos/*.app.tar.gz"))
+          mac_sigs = sorted(glob.glob("release-artifacts/Pulse-macos-arm64/macos/*.app.tar.gz.sig"))
+          if mac_tars and mac_sigs:
+              with open(mac_sigs[0], "r", encoding="utf-8") as f:
+                  sig = f.read().strip()
+              fname = os.path.basename(mac_tars[0])
+              platforms["darwin-aarch64"] = {
+                  "signature": sig,
+                  "url": f"{base_url}/{fname}",
+              }
+
+          linux_imgs = sorted(glob.glob("release-artifacts/Pulse-linux-x64/appimage/*.AppImage"))
+          linux_sigs = sorted(glob.glob("release-artifacts/Pulse-linux-x64/appimage/*.AppImage.sig"))
+          if linux_imgs and linux_sigs:
+              with open(linux_sigs[0], "r", encoding="utf-8") as f:
+                  sig = f.read().strip()
+              fname = os.path.basename(linux_imgs[0])
+              platforms["linux-x86_64"] = {
+                  "signature": sig,
+                  "url": f"{base_url}/{fname}",
+              }
+
+          with open("/tmp/release-notes.md", "r", encoding="utf-8") as f:
+              notes = f.read().strip()
+
+          payload = {
+              "version": version,
+              "notes": notes,
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          with open("release-artifacts/latest.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2, ensure_ascii=False)
+          print(json.dumps(payload, indent=2, ensure_ascii=False))
+          PY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -151,5 +202,9 @@ jobs:
           make_latest: "true"
           files: |
             release-artifacts/Pulse-macos-arm64/dmg/*.dmg
+            release-artifacts/Pulse-macos-arm64/macos/*.app.tar.gz
+            release-artifacts/Pulse-macos-arm64/macos/*.app.tar.gz.sig
             release-artifacts/Pulse-linux-x64/deb/*.deb
             release-artifacts/Pulse-linux-x64/appimage/*.AppImage
+            release-artifacts/Pulse-linux-x64/appimage/*.AppImage.sig
+            release-artifacts/latest.json
