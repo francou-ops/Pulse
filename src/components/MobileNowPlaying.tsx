@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { PlaybackState, RepeatMode, Song, StreamingQuality } from "../types";
 import { formatDuration } from "../utils";
+import { LyricsOverlay } from "./LyricsOverlay";
 import { CoverArt } from "./CoverArt";
 
 const QUALITY_OPTIONS: { value: StreamingQuality; label: string; desc: string }[] = [
@@ -38,7 +39,8 @@ interface MobileNowPlayingProps {
   onToggleShuffle: () => void;
   onCycleRepeat: (mode: RepeatMode) => void;
   onToggleStar: (song: Song) => void;
-  onOpenLyrics: () => void;
+  showLyrics: boolean;
+  onToggleLyrics: () => void;
   onDownloadSong: (song: Song) => void;
   onSelectQuality: (quality: StreamingQuality, applyNow: boolean) => void;
   onAccent: (rgb: string) => void;
@@ -57,7 +59,8 @@ export function MobileNowPlaying({
   onToggleShuffle,
   onCycleRepeat,
   onToggleStar,
-  onOpenLyrics,
+  showLyrics,
+  onToggleLyrics,
   onDownloadSong,
   onSelectQuality,
   onAccent,
@@ -94,7 +97,7 @@ export function MobileNowPlaying({
     <div
       className={`fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overscroll-contain overflow-x-hidden pulse-player-sheet ${closing ? "pulse-player-sheet-exit" : ""}`}
       onTouchStart={(e) => {
-        if ((e.target as HTMLElement).closest("button, input, [role=slider]")) return;
+        if ((e.target as HTMLElement).closest("button, input, [role=slider], [role=region]")) return;
         e.currentTarget.dataset.swipeY = String(e.touches[0]?.clientY ?? 0);
       }}
       onTouchEnd={(e) => {
@@ -179,14 +182,17 @@ export function MobileNowPlaying({
 
       {/* Large Cover */}
       <div className="relative my-6 flex flex-1 items-center justify-center">
-        <CoverArt
+        {showLyrics ? (
+          <LyricsOverlay embedded song={song} positionSecs={playback.positionSecs}
+            onSeek={onSeek} onClose={onToggleLyrics} onAccent={onAccent}/>
+        ) : <CoverArt
           coverId={song.coverArt}
           alt={song.title}
           size={512}
           rounded="rounded-2xl"
           onAccent={onAccent}
           className="aspect-square w-full max-w-[340px] shadow-2xl ring-1 ring-white/10 object-cover"
-        />
+        />}
       </div>
 
       {/* Song info + favorite */}
@@ -306,35 +312,19 @@ export function MobileNowPlaying({
         </button>
       </div>
 
-      {/* Bottom quick actions */}
-      <div className="relative mt-6 flex items-center justify-around border-t border-white/10 pt-4">
-        <button
-          type="button"
-          onClick={() => {
-            close();
-            onOpenLyrics();
-          }}
-          className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
-        >
-          <Mic2 className="h-4 w-4" />
-          Letras
+      <div className="relative mt-6 flex items-center justify-center gap-2 border-t border-white/10 pt-3">
+        <button type="button" onClick={() => onDownloadSong(song)} aria-label="Descargar"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10">
+          <Download className="h-[18px] w-[18px]" />
         </button>
-        <button
-          type="button"
-          onClick={() => onDownloadSong(song)}
-          className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
-        >
-          <Download className="h-4 w-4" />
-          Descargar
+        <button type="button" onClick={onToggleLyrics} aria-pressed={showLyrics}
+          className="flex min-h-11 items-center gap-2 rounded-full px-3 text-xs font-medium text-white/75 hover:bg-white/10 aria-pressed:bg-[rgb(var(--accent-rgb)/.15)] aria-pressed:text-[rgb(var(--accent-rgb))]">
+          <Mic2 className="h-4 w-4" /> Letras
         </button>
         {onOpenConnect && (
-          <button
-            type="button"
-            onClick={onOpenConnect}
-            className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
-          >
-            <MonitorSpeaker className="h-4 w-4" />
-            Dispositivos
+          <button type="button" onClick={onOpenConnect}
+            className="flex min-h-11 items-center gap-2 rounded-full px-3 text-xs font-medium text-white/75 hover:bg-white/10">
+            <MonitorSpeaker className="h-4 w-4" /> Salida de audio
           </button>
         )}
       </div>

@@ -1735,7 +1735,7 @@ export function App() {
         </main>
 
         {/* Full-screen Lyrics Overlay */}
-        {showLyrics && (
+        {showLyrics && !showMobileNowPlaying && (
           <LyricsOverlay
             song={playback.currentSong}
             positionSecs={playback.positionSecs}
@@ -1800,7 +1800,7 @@ export function App() {
         <MobileNowPlaying
           playback={playerState}
           currentQuality={config?.streamingQuality || "original"}
-          onClose={() => setShowMobileNowPlaying(false)}
+          onClose={() => { setShowLyrics(false); setShowMobileNowPlaying(false); }}
           onTogglePause={toggleActivePlayback}
           onNext={() => sendPlaybackControl("next", api.nextTrack)}
           onPrev={() => sendPlaybackControl("prev", api.prevTrack)}
@@ -1808,7 +1808,8 @@ export function App() {
           onToggleShuffle={() => { if (!remoteOutput) void api.setShuffle(!playback.shuffle); }}
           onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
           onToggleStar={handleToggleStarSong}
-          onOpenLyrics={() => setShowLyrics(true)}
+          showLyrics={showLyrics}
+          onToggleLyrics={() => setShowLyrics(value => !value)}
           onDownloadSong={song => setDownloadSelection({title: song.title, songs: [song]})}
           remote={Boolean(remoteOutput)}
           onSelectQuality={async (quality, applyNow) => {
