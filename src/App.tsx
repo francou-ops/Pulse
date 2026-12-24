@@ -565,6 +565,25 @@ export function App() {
     });
   }, [view]);
 
+  useEffect(() => {
+    const onBack = () => {
+      if (showConnect) setShowConnect(false);
+      else if (deleteAlbum) setDeleteAlbum(null);
+      else if (infoSong) setInfoSong(null);
+      else if (contextMenu) setContextMenu(null);
+      else if (showSettings) setShowSettings(false);
+      else if (showSearch) setShowSearch(false);
+      else if (showQueue) setShowQueue(false);
+      else if (showLyrics) setShowLyrics(false);
+      else if (showMobileNowPlaying) setShowMobileNowPlaying(false);
+      else if (history.length) goBack();
+      else if (view.type !== "home") setView({ type: "home" });
+    };
+    window.addEventListener("pulse-android-back", onBack);
+    return () => window.removeEventListener("pulse-android-back", onBack);
+  }, [showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
+    showQueue, showLyrics, showMobileNowPlaying, history.length, goBack, view.type]);
+
   const goForward = useCallback(() => {
     setForwardHistory((prev) => {
       if (prev.length === 0) return prev;

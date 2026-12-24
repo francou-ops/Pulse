@@ -19,7 +19,7 @@ use std::{
 #[derive(Clone)]
 enum Target {
     Cast(u16),
-    Dlna(Url),
+    Dlna { endpoint: Url, namespace: String },
 }
 #[derive(Clone)]
 struct Device {
@@ -28,7 +28,10 @@ struct Device {
     target: Target,
 }
 #[derive(Default)]
-pub struct Devices(Mutex<HashMap<String, Device>>);
+pub struct Devices {
+    discovered: Mutex<HashMap<String, Device>>,
+    active: Mutex<Option<(String, Device)>>,
+}
 static STREAM: AtomicU64 = AtomicU64::new(0);
 
 pub fn revoke_stream() {
@@ -138,6 +141,14 @@ fn discover() -> Vec<Device> {
                             && n.text().unwrap_or_default().contains(":AVTransport:")
                     })?
                     .parent()?;
+                let namespace = service
+                    .children()
+                    .find(|n| n.has_tag_name("serviceType"))?
+                    .text()?
+                    .trim();
+                let version =
+                    namespace.strip_prefix("urn:schemas-upnp-org:service:AVTransport:")?;
+                version.parse::<u8>().ok()?;
                 let path = service
                     .children()
                     .find(|n| n.has_tag_name("controlURL"))?
@@ -146,7 +157,10 @@ fn discover() -> Vec<Device> {
                 local_url(&endpoint, ip).then_some(Device {
                     ip,
                     name,
-                    target: Target::Dlna(endpoint),
+                    target: Target::Dlna {
+                        endpoint,
+                        namespace: namespace.to_owned(),
+                    },
                 })
             });
         }
@@ -174,12 +188,12 @@ pub async fn discover_lan(
     let found = tokio::task::spawn_blocking(discover)
         .await
         .map_err(message)?;
-    let mut map = devices.0.lock().map_err(message)?;
+    let mut map = devices.discovered.lock().map_err(message)?;
     map.clear();
     for d in found {
         let protocol = match d.target {
             Target::Cast(_) => "Cast",
-            Target::Dlna(_) => "DLNA",
+            Target::Dlna { .. } => "DLNA",
         };
         map.insert(format!("{protocol} {}", d.ip), d);
     }
@@ -236,6 +250,8 @@ fn serve(ip: Ipv4Addr, bytes: Vec<u8>) -> Result<String, String> {
                 ("Content-Type", "audio/mpeg"),
                 ("Accept-Ranges", "bytes"),
                 ("Access-Control-Allow-Origin", "*"),
+                ("transferMode.dlna.org", "Streaming"),
+                ("contentFeatures.dlna.org", "DLNA.ORG_PN=MP3;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"),
             ] {
                 response.add_header(Header::from_bytes(k, v).unwrap());
             }
@@ -260,6 +276,10 @@ fn byte_range(range: Option<&str>, size: usize) -> Option<(usize, usize)> {
         return Some((0, last));
     };
     let (a, b) = range.strip_prefix("bytes=")?.split_once('-')?;
+    if a.is_empty() {
+        let length = b.parse::<usize>().ok()?;
+        return (length > 0).then_some((size.saturating_sub(length), last));
+    }
     let start = a.parse::<usize>().ok()?;
     let end = if b.is_empty() {
         last
@@ -336,21 +356,96 @@ fn cast(
     Ok(())
 }
 
-async fn soap(url: Url, action: &str, values: &str) -> Result<(), String> {
-    let ns = "urn:schemas-upnp-org:service:AVTransport:1";
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn dlna_metadata(url: &str, song: &Song, size: usize) -> String {
+    let title = xml_escape(&song.title);
+    let artist = xml_escape(&song.artist);
+    let url = xml_escape(url);
+    format!(
+        r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>{title}</dc:title><upnp:artist>{artist}</upnp:artist><upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:audio/mpeg:DLNA.ORG_PN=MP3" size="{size}">{url}</res></item></DIDL-Lite>"#
+    )
+}
+
+async fn soap(url: &Url, ns: &str, action: &str, values: &str) -> Result<(), String> {
     let body = format!(
         r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{ns}"><InstanceID>0</InstanceID>{values}</u:{action}></s:Body></s:Envelope>"#
     );
-    http()?
-        .post(url)
+    let mut response = http()?
+        .post(url.clone())
         .header("Content-Type", "text/xml; charset=utf-8")
         .header("SOAPAction", format!("\"{ns}#{action}\""))
         .body(body)
         .send()
         .await
-        .map_err(message)?
-        .error_for_status()
-        .map_err(message)?;
+        .map_err(|_| format!("La TV no respondió a {action}."))?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    let status = response.status();
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if bytes.len() + chunk.len() > 16_384 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let fault = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| roxmltree::Document::parse(text).ok())
+        .and_then(|xml| {
+            let code = xml
+                .descendants()
+                .find(|n| n.has_tag_name("errorCode"))?
+                .text()?
+                .parse::<u16>()
+                .ok()?;
+            Some(code)
+        });
+    let detail = fault
+        .map(|code| format!("DLNA {code}"))
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(format!("La TV rechazó {action} ({detail})."))
+}
+
+async fn load_dlna(
+    endpoint: &Url,
+    ns: &str,
+    url: &str,
+    song: &Song,
+    size: usize,
+    position: f64,
+) -> Result<(), String> {
+    let meta = xml_escape(&dlna_metadata(url, song, size));
+    let uri = xml_escape(url);
+    let values =
+        format!("<CurrentURI>{uri}</CurrentURI><CurrentURIMetaData>{meta}</CurrentURIMetaData>");
+    soap(endpoint, ns, "SetAVTransportURI", &values).await?;
+    soap(endpoint, ns, "Play", "<Speed>1</Speed>").await?;
+    let seconds = position as u64;
+    if seconds > 0 {
+        let target = format!(
+            "{:02}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        );
+        // Some receivers cannot seek in a newly loaded HTTP stream.
+        let _ = soap(
+            endpoint,
+            ns,
+            "Seek",
+            &format!("<Unit>REL_TIME</Unit><Target>{target}</Target>"),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -364,18 +459,17 @@ pub async fn control_lan(
     if !matches!(action.as_str(), "Load" | "Play" | "Pause" | "Stop") {
         return Err("Acción desconocida".into());
     }
-    let device = devices
-        .0
-        .lock()
-        .map_err(message)?
-        .get(&id)
-        .cloned()
-        .ok_or("Busca dispositivos nuevamente")?;
     let load = action == "Load";
     let stop = action == "Stop";
+    let saved_route = devices.active.lock().map_err(message)?.clone();
+    let mut device = saved_route
+        .filter(|(key, _)| !load && key == &id)
+        .map(|(_, device)| device)
+        .or_else(|| devices.discovered.lock().ok()?.get(&id).cloned())
+        .ok_or("Busca dispositivos nuevamente")?;
     let playback = state.audio.snapshot();
     let position = playback.position_secs.max(0.0);
-    let url = if load {
+    if load {
         let song = playback
             .current_song
             .as_ref()
@@ -383,44 +477,75 @@ pub async fn control_lan(
         let bytes = get_client(&state)?
             .fetch_audio_bytes(&song.id, &StreamingQuality::Mp3_320)
             .await?;
-        Some(serve(device.ip, bytes)?)
-    } else {
-        None
-    };
-    match device.target {
-        Target::Cast(port) => {
-            tokio::task::spawn_blocking(move || cast(device.ip, port, action, url, position))
+        let size = bytes.len();
+        let url = serve(device.ip, bytes)?;
+        let result = match &device.target {
+            Target::Cast(port) => {
+                let (ip, port, cast_url) = (device.ip, *port, url.clone());
+                let result = tokio::task::spawn_blocking(move || {
+                    cast(ip, port, "Load".into(), Some(cast_url), position)
+                })
                 .await
-                .map_err(message)??
-        }
-        Target::Dlna(endpoint) => {
-            if let Some(url) = url {
-                soap(
-                    endpoint.clone(),
-                    "SetAVTransportURI",
-                    &format!("<CurrentURI>{url}</CurrentURI><CurrentURIMetaData/>"),
-                )
-                .await?;
-                let seconds = position as u64;
-                if seconds > 0 {
-                    let target = format!(
-                        "{:02}:{:02}:{:02}",
-                        seconds / 3600,
-                        seconds / 60 % 60,
-                        seconds % 60
-                    );
-                    let _ = soap(
-                        endpoint.clone(),
-                        "Seek",
-                        &format!("<Unit>REL_TIME</Unit><Target>{target}</Target>"),
-                    )
-                    .await;
+                .map_err(message)?;
+                match result {
+                    Ok(()) => Ok(()),
+                    Err(err) => {
+                        let fallback = devices
+                            .discovered
+                            .lock()
+                            .map_err(message)?
+                            .values()
+                            .find(|candidate| {
+                                candidate.ip == device.ip
+                                    && matches!(candidate.target, Target::Dlna { .. })
+                            })
+                            .cloned();
+                        if let Some(fallback) = fallback {
+                            device = fallback;
+                            if let Target::Dlna {
+                                endpoint,
+                                namespace,
+                            } = &device.target
+                            {
+                                load_dlna(endpoint, namespace, &url, song, size, position).await
+                            } else {
+                                Err(err)
+                            }
+                        } else if err.contains("UnsupportedCertVersion") {
+                            Err("La TV anuncia Google Cast, pero su certificado no es compatible. No se encontró una salida DLNA para esa misma TV.".into())
+                        } else {
+                            Err(err)
+                        }
+                    }
                 }
             }
-            if load || action == "Play" {
-                soap(endpoint, "Play", "<Speed>1</Speed>").await?;
-            } else {
-                soap(endpoint, &action, "").await?;
+            Target::Dlna {
+                endpoint,
+                namespace,
+            } => load_dlna(endpoint, namespace, &url, song, size, position).await,
+        };
+        if let Err(error) = result {
+            revoke_stream();
+            return Err(error);
+        }
+        *devices.active.lock().map_err(message)? = Some((id, device));
+    } else {
+        match device.target {
+            Target::Cast(port) => {
+                tokio::task::spawn_blocking(move || cast(device.ip, port, action, None, 0.0))
+                    .await
+                    .map_err(message)??;
+            }
+            Target::Dlna {
+                endpoint,
+                namespace,
+            } => {
+                let values = if action == "Play" {
+                    "<Speed>1</Speed>"
+                } else {
+                    ""
+                };
+                soap(&endpoint, &namespace, &action, values).await?;
             }
         }
     }
@@ -431,6 +556,7 @@ pub async fn control_lan(
         state.audio.send(AudioCommand::Pause);
     }
     if stop {
+        *devices.active.lock().map_err(message)? = None;
         revoke_stream();
     }
     Ok(())
@@ -463,5 +589,6 @@ mod tests {
         assert_eq!(byte_range(Some("bytes=5-"), 5), None);
         assert_eq!(byte_range(Some("bytes=4-1"), 5), None);
         assert_eq!(byte_range(None, 0), None);
+        assert_eq!(byte_range(Some("bytes=-2"), 5), Some((3, 4)));
     }
 }

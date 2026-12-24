@@ -91,6 +91,8 @@ jobs:
               for p in perms
               if p not in xml
           ]
+          if "android.permission.NEARBY_WIFI_DEVICES" not in xml:
+              missing.append('<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />')
           if missing:
               inject = "\n    ".join(missing)
               xml = xml.replace("<application", f"    {inject}\n    <application", 1)

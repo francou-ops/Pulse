@@ -1,6 +1,6 @@
 # Maintainer: francou-ops
 pkgname=pulse-music
-pkgver=0.3.25
+pkgver=0.3.26
 pkgrel=1
 pkgdesc="Lightweight native Navidrome / OpenSubsonic music client (Tauri v2 + Rust + React)"
 arch=('x86_64' 'aarch64')
