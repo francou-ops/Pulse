@@ -528,6 +528,38 @@ export function App() {
     [view]
   );
 
+  async function openSongContext(song: Song, kind: "album" | "artist") {
+    const linkedId = (track: Song) => kind === "album" ? track.albumId : track.artistId;
+    try {
+      let id = linkedId(song);
+      if (!id) {
+        // Pulse Connect can report the track before it has full library metadata.
+        const full = await api.getSong(song.id).catch(() => song);
+        id = linkedId(full);
+        if (!id) {
+          const name = kind === "album" ? full.album : full.artist;
+          const normalized = (value: string) => value.trim().toLocaleLowerCase();
+          if (name.trim()) {
+            const matches = await api.searchLibrary(name);
+            const exact = kind === "album"
+              ? matches.albums.filter(album => normalized(album.name) === normalized(name) &&
+                  (!full.artist || normalized(album.artist) === normalized(full.artist)))
+              : matches.artists.filter(artist => normalized(artist.name) === normalized(name));
+            if (exact.length === 1) id = exact[0].id;
+          }
+        }
+      }
+      if (!id) {
+        showToast(kind === "album" ? "No encontré el álbum en tu biblioteca." : "No encontré el artista en tu biblioteca.");
+        return;
+      }
+      navigate(kind === "album" ? { type: "album", id } : { type: "artist", id });
+      setShowMobileNowPlaying(false);
+    } catch (error) {
+      showToast(String(error));
+    }
+  }
+
   const goBack = useCallback(() => {
     setHistory((prev) => {
       if (prev.length === 0) return prev;
@@ -1809,6 +1841,7 @@ export function App() {
           onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
           onToggleStar={handleToggleStarSong}
           showLyrics={showLyrics}
+          onOpenSongContext={openSongContext}
           onToggleLyrics={() => setShowLyrics(value => !value)}
           onDownloadSong={song => setDownloadSelection({title: song.title, songs: [song]})}
           remote={Boolean(remoteOutput)}

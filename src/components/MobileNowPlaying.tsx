@@ -39,6 +39,7 @@ interface MobileNowPlayingProps {
   onToggleShuffle: () => void;
   onCycleRepeat: (mode: RepeatMode) => void;
   onToggleStar: (song: Song) => void;
+  onOpenSongContext: (song: Song, kind: "album" | "artist") => void;
   showLyrics: boolean;
   onToggleLyrics: () => void;
   onDownloadSong: (song: Song) => void;
@@ -59,6 +60,7 @@ export function MobileNowPlaying({
   onToggleShuffle,
   onCycleRepeat,
   onToggleStar,
+  onOpenSongContext,
   showLyrics,
   onToggleLyrics,
   onDownloadSong,
@@ -198,8 +200,16 @@ export function MobileNowPlaying({
       {/* Song info + favorite */}
       <div className="relative flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xl font-bold text-white">{song.title}</div>
-          <div className="truncate text-sm text-white/60">{song.artist}</div>
+          <button type="button" onClick={() => onOpenSongContext(song, "album")}
+            title="Abrir álbum" aria-label={`Abrir álbum de ${song.title}`}
+            className="block max-w-full truncate text-left text-xl font-bold text-white hover:underline">
+            {song.title}
+          </button>
+          <button type="button" onClick={() => onOpenSongContext(song, "artist")}
+            title="Abrir artista" aria-label={`Abrir artista ${song.artist}`}
+            className="block max-w-full truncate py-1 text-left text-sm text-[rgb(var(--accent-rgb))] hover:underline">
+            {song.artist}
+          </button>
         </div>
         <button
           type="button"
