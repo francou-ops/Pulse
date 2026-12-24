@@ -5,6 +5,7 @@ import type { LyricsPayload, Song } from "../types";
 import { CoverArt } from "./CoverArt";
 
 interface LyricsOverlayProps {
+  embedded?: boolean;
   song: Song | null;
   positionSecs: number;
   onSeek: (secs: number) => void;
@@ -13,6 +14,7 @@ interface LyricsOverlayProps {
 }
 
 export function LyricsOverlay({
+  embedded = false,
   song,
   positionSecs,
   onSeek,
@@ -21,6 +23,7 @@ export function LyricsOverlay({
 }: LyricsOverlayProps) {
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [loading, setLoading] = useState(false);
+  const lyricsScroller = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -63,13 +66,16 @@ export function LyricsOverlay({
   }, [lyrics, positionSecs]);
 
   useEffect(() => {
-    if (activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
+    const line = activeLineRef.current;
+    const scroller = lyricsScroller.current;
+    if (!line) return;
+    if (embedded && scroller) {
+      const offset = line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      scroller.scrollTo({top: scroller.scrollTop + offset - (scroller.clientHeight - line.clientHeight) / 2, behavior: "smooth"});
+    } else {
+      line.scrollIntoView({behavior: "smooth", block: "center"});
     }
-  }, [activeIndex]);
+  }, [activeIndex, embedded]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -80,7 +86,11 @@ export function LyricsOverlay({
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 bottom-[78px] z-20 flex flex-col overflow-hidden bg-[#0B0B0F] animate-overlay-in">
+    <div role={embedded ? "region" : undefined} aria-label={embedded ? "Letras de la canción" : undefined}
+      className={embedded
+        ? "relative flex h-[clamp(180px,38dvh,340px)] w-full max-w-[340px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#16151b]"
+        : "fixed inset-0 bottom-[78px] z-20 flex flex-col overflow-hidden bg-[#0B0B0F] animate-overlay-in"}>
+
       {/* Dynamic tinted backdrop */}
       <div
         className="pointer-events-none absolute inset-0 transition-all duration-700"
@@ -92,7 +102,7 @@ export function LyricsOverlay({
       />
 
       {/* Top bar */}
-      <div
+      {!embedded && <div
         data-tauri-drag-region
         className="relative z-10 flex items-center justify-between px-6 pt-5 pb-2"
       >
@@ -110,12 +120,12 @@ export function LyricsOverlay({
         >
           <X className="h-4 w-4" />
         </button>
-      </div>
+      </div>}
 
       {/* Main 2-column Apple Music layout */}
-      <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 items-center gap-12 overflow-hidden px-10 pb-8">
+      <div className={embedded ? "relative z-10 flex min-h-0 w-full flex-1 overflow-hidden" : "relative z-10 mx-auto flex w-full max-w-6xl flex-1 items-center gap-12 overflow-hidden px-10 pb-8"}>
         {/* Left: Large artwork & meta */}
-        <div className="hidden md:flex w-[340px] shrink-0 flex-col items-start">
+        {!embedded && <div className="hidden md:flex w-[340px] shrink-0 flex-col items-start">
           <CoverArt
             coverId={song?.coverArt}
             alt={song?.title || "Portada"}
@@ -139,10 +149,10 @@ export function LyricsOverlay({
               )}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Right: Synced Lyrics */}
-        <div className="flex h-full flex-1 flex-col overflow-y-auto py-24 px-5 scroll-smooth">
+        <div ref={lyricsScroller} className={embedded ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6" : "flex h-full flex-1 flex-col overflow-y-auto py-24 px-5 scroll-smooth"}>
           {!song ? (
             <div className="m-auto text-center text-white/40">
               <Mic2 className="mx-auto mb-3 h-10 w-10 opacity-40" />

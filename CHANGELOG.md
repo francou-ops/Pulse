@@ -2,6 +2,19 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.27]
+
+- Inicio de Android adopta Tinta con el encabezado Pulse, los álbumes en dos columnas y la barra inferior con Descargas.
+- Inicio también muestra Continuar y Solicitudes en escritorio. Pulse ofrece continuar la canción reportada por otro dispositivo.
+- Las solicitudes activas se pueden cancelar y los pedidos finalizados se pueden quitar del historial.
+- La conexión inicial puede buscar servidores que anuncian Navidrome u OpenSubsonic en la red local.
+- El traspaso entre equipos exige un cliente actualizado y mantiene la salida anterior si el destino no confirma la canción y la posición.
+
+- Controles Tinta para álbumes y reproductor móvil, letras en la pantalla expandida y navegación hacia álbumes y artistas.
+- Buscar conserva las búsquedas recientes y permite pedir canciones o álbumes que faltan.
+- Inicio de Android muestra «Continuar» y la pila de Solicitudes. El panel indica porcentaje, velocidad y tiempo restante cuando music-req dispone de esos datos.
+- Pulse Connect recibe comandos desde Rust y muestra la salida y el progreso remoto en el reproductor.
+
 ## [v0.3.26]
 
 - Android solicita permiso de red al buscar televisores y usa Atrás para cerrar paneles y volver por el historial.

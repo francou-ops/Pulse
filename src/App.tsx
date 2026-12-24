@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -34,12 +35,15 @@ import { ConnectModal, currentPosition, type ConnectDevice } from "./components/
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
 import { DeleteServerModal } from "./components/DeleteServerModal";
+import { DownloadQualitySheet } from "./components/DownloadQualitySheet";
 import { DownloadsView } from "./components/DownloadsView";
 import { LyricsOverlay } from "./components/LyricsOverlay";
 import { MobileNowPlaying } from "./components/MobileNowPlaying";
 import { Onboarding } from "./components/Onboarding";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueueDrawer } from "./components/QueueDrawer";
+import { RequestActivity, RequestStack } from "./components/RequestActivity";
+import { useMusicRequests } from "./hooks/useMusicRequests";
 import { RequestView } from "./components/RequestView";
 import { SettingsModal } from "./components/SettingsModal";
 import { SongInfoModal } from "./components/SongInfoModal";
@@ -60,8 +64,14 @@ import type {
   RepeatMode,
   Song,
   StarredData,
+  StreamingQuality,
 } from "./types";
-import { totalDurationLabel } from "./utils";
+import { formatDuration, totalDurationLabel } from "./utils";
+
+function savedConnectName() {
+  const name = localStorage.getItem("pulse_connect_name")?.trim();
+  return name && !["Este equipo", "Este teléfono", "Android", "Pulse Desktop"].includes(name) ? name : null;
+}
 
 type ViewState =
   | { type: "home" }
@@ -107,6 +117,8 @@ export function App() {
   const [playback, setPlayback] = useState<PlaybackState>(INITIAL_PLAYBACK);
   const [showLyrics, setShowLyrics] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [showRequests, setShowRequests] = useState(false);
+  const [searchPreset, setSearchPreset] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
 
@@ -136,17 +148,18 @@ export function App() {
   const [deleteAlbum, setDeleteAlbum] = useState<Album | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [showMobileNowPlaying, setShowMobileNowPlaying] = useState(false);
+  const [downloadSelection, setDownloadSelection] = useState<{title: string; songs: Song[]} | null>(null);
   const [showConnect, setShowConnect] = useState(false);
   const [favoriteGenre, setFavoriteGenre] = useState<string>("Todos");
   const [connectDeviceId] = useState<string>(() => {
     try {
       const existing = localStorage.getItem("pulse_connect_device_id");
-      if (existing) return existing;
-      const generated = `pulse-${Math.random().toString(36).slice(2, 10)}`;
+      if (existing) return existing.startsWith("p2-") ? existing : `p2-${existing}`;
+      const generated = `p2-pulse-${Math.random().toString(36).slice(2, 10)}`;
       localStorage.setItem("pulse_connect_device_id", generated);
       return generated;
     } catch {
-      return "pulse-device";
+      return `p2-pulse-${Math.random().toString(36).slice(2, 10)}`;
     }
   });
   const [toast, setToast] = useState<string | null>(null);
@@ -330,44 +343,50 @@ export function App() {
     return job;
   }
 
-  async function downloadAlbum(songs: Song[]) {
-    const jobs = await Promise.allSettled(songs.map(song => download(song,config?.downloadQuality)));
+  async function downloadAlbum(songs: Song[], quality = config?.downloadQuality) {
+    const jobs = await Promise.allSettled(songs.map(song => download(song, quality)));
     const ok = jobs.filter(j => j.status === "fulfilled").length;
     showToast(`Descargadas ${ok}/${songs.length} canciones`);
   }
 
   const androidDevice = /android/i.test(navigator.userAgent);
-  const [deviceName, setDeviceName] = useState(() => localStorage.getItem("pulse_connect_name") ||
-    (/android/i.test(navigator.userAgent) ? "Este teléfono" : "Este equipo"));
+  const [deviceName, setDeviceName] = useState(() => savedConnectName() || (/android/i.test(navigator.userAgent) ? "Este teléfono" : "Este equipo"));
   const [remoteOutput, setRemoteOutput] = useState<ConnectDevice | null>(null);
   const [receiver, setReceiver] = useState<{id: string; name: string} | null>(null);
   useEffect(() => {
-    const rename = () => setDeviceName(localStorage.getItem("pulse_connect_name") || deviceName);
+    const rename = () => setDeviceName(savedConnectName() || deviceName);
     window.addEventListener("pulse-device-renamed", rename);
     return () => window.removeEventListener("pulse-device-renamed", rename);
   }, [deviceName]);
 
   const outputId = remoteOutput?.deviceId;
+  const [resumePeer, setResumePeer] = useState<ConnectDevice | null>(null);
   useEffect(() => {
-    if (!outputId) return;
+    setResumePeer(null);
+    if (!connection?.connected || !config?.musicReqUrl?.trim()) return;
     let active = true;
     let pending = false;
     let misses = 0;
-    const timer = window.setInterval(async () => {
+    async function refreshPeers() {
       if (pending) return;
       pending = true;
       try {
         const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
         if (!active) return;
+        const other = peers.filter(d => d.deviceId !== connectDeviceId && d.deviceId !== connectDeviceId.replace(/^p2-/, "") && d.songId && d.updatedAt);
+        setResumePeer(other.sort((a,b) => Number(Boolean(b.isPlaying)) - Number(Boolean(a.isPlaying)) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null);
+        if (!outputId) return;
         const peer = peers.find(d => d.deviceId === outputId);
         if (peer) { misses = 0; setRemoteOutput(peer); }
         else if (++misses >= 3) setRemoteOutput(null);
       } catch {
         // Keep the last confirmed destination during temporary network errors.
       } finally { pending = false; }
-    }, 2500);
+    }
+    void refreshPeers();
+    const timer = window.setInterval(refreshPeers, 3500);
     return () => { active = false; window.clearInterval(timer); };
-  }, [outputId]);
+  }, [outputId, connectDeviceId, connection?.connected, config?.musicReqUrl]);
 
   async function startAt(songId: string, position: number, paused: boolean) {
     const song = await api.getSong(songId);
@@ -409,17 +428,29 @@ export function App() {
       return;
     }
     if (!source.songId) return;
-    const sent = Date.now();
+    const previousUpdate = device.updatedAt ?? 0;
     const position = currentPosition(source);
-    await api.connectSendCommand({
-      targetDeviceId: device.deviceId, action: source.isPlaying ? "transfer" : "transfer_paused",
-      songId: source.songId, value: position
-    });
+    if (!device.deviceId.startsWith("p2-")) {
+      throw new Error(`${device.deviceName} necesita Pulse 0.3.27 o posterior. Actualízalo y vuelve a abrir Pulse.`);
+    }
+    const transfer = {
+      targetDeviceId: device.deviceId, songId: source.songId, value: position,
+    };
+    const queueIds = source.deviceId === connectDeviceId
+      ? local.queue.slice(local.queueIndex + 1, local.queueIndex + 13).map(song => song.id)
+      : [];
+    try {
+      await api.connectSendCommand({...transfer, action: source.isPlaying ? "transfer" : "transfer_paused", ...(queueIds.length ? {queueIds} : {})});
+    } catch (error) {
+      if (!String(error).includes("HTTP 400")) throw error;
+      // Older relays accept play/pause. The receiver needs songId and value to load a track.
+      await api.connectSendCommand({...transfer, action: source.isPlaying ? "play" : "pause"});
+    }
     for (let attempt = 0; attempt < 24; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 750));
       const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
       const confirmed = peers.find(peer => peer.deviceId === device.deviceId && peer.songId === source.songId &&
-        (peer.updatedAt ?? 0) >= sent && Boolean(peer.isPlaying) === Boolean(source.isPlaying) &&
+        (peer.updatedAt ?? 0) > previousUpdate && Boolean(peer.isPlaying) === Boolean(source.isPlaying) &&
         Math.abs((peer.positionSec ?? 0) - position) < (source.isPlaying ? 12 : 2));
       if (!confirmed) continue;
       setRemoteOutput(confirmed);
@@ -430,7 +461,7 @@ export function App() {
       }
       return;
     }
-    throw new Error("El destino no confirmó el cambio. Actualiza Pulse en ambos equipos y mantenlos abiertos.");
+    throw new Error("El destino no confirmó la canción y la posición. Se mantuvo la salida anterior. Comprueba que music-req reenvíe songId y value.");
   }
 
   const localOutput: ConnectDevice = {
@@ -438,86 +469,47 @@ export function App() {
     songId: playback.currentSong?.id, title: playback.currentSong?.title, isPlaying: playback.isPlaying,
   };
 
-  // Pulse Connect: 5s heartbeat + 2s remote command polling
   useEffect(() => {
-    const musicReqUrl = config?.musicReqUrl?.trim();
-    if (!musicReqUrl || !connection?.connected) return;
-    const isAndroid = /android/i.test(navigator.userAgent);
-    const platform = isAndroid ? "android" : "desktop";
+    let active = true;
+    void invoke<string | null>("connect_device_name").then(name => {
+      if (active && name && !savedConnectName()) setDeviceName(name);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
-    let posting = false, polling = false, stopped = false;
-    const pushState = () => {
-      if (posting) return;
-      posting = true;
-      const playback = latest.current;
-      const s = playback.currentSong;
-      api
-        .connectPostState({
-          deviceId: connectDeviceId,
-          deviceName,
-          platform,
-          songId: s?.id || null,
-          title: s?.title || null,
-          artist: s?.artist || null,
-          album: s?.album || null,
-          coverArt: s?.coverArt || null,
-          isPlaying: playback.isPlaying,
-          positionSec: playback.positionSecs,
-          durationSec: playback.durationSecs || s?.duration || 0,
-          volume: playback.volume,
-          updatedAt: Date.now(),
-        })
-        .catch(() => {}).finally(() => { posting = false; });
-    };
+  useEffect(() => {
+    void invoke("register_connect", {deviceId: connectDeviceId, deviceName}).catch(error => showToast(String(error)));
+  }, [connectDeviceId, deviceName]);
 
-    pushState();
-    const hb = window.setInterval(pushState, 5000);
-    const poll = window.setInterval(async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        if (stopped) return;
-        const cmds = await api.connectPollCommands(connectDeviceId);
-        if (stopped) return;
-        for (const cmd of cmds) {
-          const action = String(cmd.action || "");
-          const value = typeof cmd.value === "number" ? cmd.value : undefined;
-          if ((action === "transfer" || action === "transfer_paused") && typeof cmd.songId === "string") {
-            try {
-              await startAt(cmd.songId, value ?? 0, action === "transfer_paused");
-              pushState();
-            } catch (error) { showToast(String(error)); }
-          } else if (action === "play" || action === "pause" || action === "toggle") {
-            if (action === "toggle") await api.togglePause();
-            else await api.setPlaying(action === "play");
-          } else if (action === "next") {
-            await api.nextTrack();
-          } else if (action === "prev") {
-            await api.prevTrack();
-          } else if (action === "seek" && value !== undefined) {
-            await api.seekTo(value);
-          } else if (action === "volume" && value !== undefined) {
-            await api.setVolume(value);
-          }
-        }
-      } catch {
-        // ignore transient errors
-      } finally {
-        polling = false;
-      }
-    }, 2000);
+  const [remoteTime, setRemoteTime] = useState(Date.now);
+  useEffect(() => {
+    if (!outputId) return;
+    const timer = window.setInterval(() => setRemoteTime(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [outputId]);
 
-    return () => {
-      stopped = true;
-      window.clearInterval(hb);
-      window.clearInterval(poll);
-    };
-  }, [
-    config?.musicReqUrl,
-    connection?.connected,
-    connectDeviceId,
-    deviceName,
-  ]);
+  const remoteSong: Song | null = remoteOutput?.songId ? {
+    id: remoteOutput.songId, title: remoteOutput.title || "Canción en reproducción",
+    artist: remoteOutput.artist || "", album: remoteOutput.album || "",
+    coverArt: remoteOutput.coverArt || null, duration: remoteOutput.durationSec ?? 0,
+    artistId: null, albumId: null, track: null, discNumber: null, year: null,
+    suffix: null, bitRate: null, samplingRate: null, bitDepth: null, starred: false,
+  } : null;
+  const playerState: PlaybackState = remoteOutput ? {
+    ...INITIAL_PLAYBACK, currentSong: remoteSong, queue: remoteSong ? [remoteSong] : [],
+    durationSecs: remoteOutput.durationSec ?? 0, positionSecs: currentPosition(remoteOutput, remoteTime),
+    volume: remoteOutput.volume ?? playback.volume, isPlaying: Boolean(remoteOutput.isPlaying),
+    qualityLabel: remoteOutput.deviceName,
+  } : playback;
+
+  function sendPlaybackControl(action: string, local: () => Promise<unknown>, value?: number) {
+    const task = remoteOutput
+      ? api.connectSendCommand({targetDeviceId: remoteOutput.deviceId, action, ...(value === undefined ? {} : {value})})
+      : local();
+    void task.catch(error => showToast(String(error)));
+  }
+
+  const toggleActivePlayback = () => sendPlaybackControl(remoteOutput?.isPlaying ? "pause" : "play", api.togglePause);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Space play/pause)
   useEffect(() => {
@@ -537,12 +529,12 @@ export function App() {
         !showSettings
       ) {
         e.preventDefault();
-        api.togglePause();
+        toggleActivePlayback();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [connection?.connected, showSearch, showSettings]);
+  }, [connection?.connected, showSearch, showSettings, remoteOutput]);
 
   const navigate = useCallback(
     (next: ViewState) => {
@@ -553,6 +545,38 @@ export function App() {
     },
     [view]
   );
+
+  async function openSongContext(song: Song, kind: "album" | "artist") {
+    const linkedId = (track: Song) => kind === "album" ? track.albumId : track.artistId;
+    try {
+      let id = linkedId(song);
+      if (!id) {
+        // Pulse Connect can report the track before it has full library metadata.
+        const full = await api.getSong(song.id).catch(() => song);
+        id = linkedId(full);
+        if (!id) {
+          const name = kind === "album" ? full.album : full.artist;
+          const normalized = (value: string) => value.trim().toLocaleLowerCase();
+          if (name.trim()) {
+            const matches = await api.searchLibrary(name);
+            const exact = kind === "album"
+              ? matches.albums.filter(album => normalized(album.name) === normalized(name) &&
+                  (!full.artist || normalized(album.artist) === normalized(full.artist)))
+              : matches.artists.filter(artist => normalized(artist.name) === normalized(name));
+            if (exact.length === 1) id = exact[0].id;
+          }
+        }
+      }
+      if (!id) {
+        showToast(kind === "album" ? "No encontré el álbum en tu biblioteca." : "No encontré el artista en tu biblioteca.");
+        return;
+      }
+      navigate(kind === "album" ? { type: "album", id } : { type: "artist", id });
+      setShowMobileNowPlaying(false);
+    } catch (error) {
+      showToast(String(error));
+    }
+  }
 
   const goBack = useCallback(() => {
     setHistory((prev) => {
@@ -567,7 +591,9 @@ export function App() {
 
   useEffect(() => {
     const onBack = () => {
-      if (showConnect) setShowConnect(false);
+      if (downloadSelection) setDownloadSelection(null);
+      else if (showRequests) setShowRequests(false);
+      else if (showConnect) setShowConnect(false);
       else if (deleteAlbum) setDeleteAlbum(null);
       else if (infoSong) setInfoSong(null);
       else if (contextMenu) setContextMenu(null);
@@ -581,7 +607,7 @@ export function App() {
     };
     window.addEventListener("pulse-android-back", onBack);
     return () => window.removeEventListener("pulse-android-back", onBack);
-  }, [showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
+  }, [showRequests, downloadSelection, showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
     showQueue, showLyrics, showMobileNowPlaying, history.length, goBack, view.type]);
 
   const goForward = useCallback(() => {
@@ -706,6 +732,10 @@ export function App() {
       // Ignore transient network errors
     }
   }, []);
+
+  const requestScope = JSON.stringify([connection?.serverUrl, connection?.username, config?.musicReqUrl]);
+  const canRequest = Boolean(connection?.connected && config?.musicReqUrl?.trim());
+  const requestActivity = useMusicRequests(requestScope, canRequest, refreshLibraryAfterDownload);
 
   async function handleSync() {
     setSyncing(true);
@@ -1022,6 +1052,7 @@ export function App() {
     setProgress("");
     setSaved(new Map());
     setShowConnect(false);
+    setRemoteOutput(null);
     setShowSearch(false);
     setView({type:"home"});
     setShowSettings(false);
@@ -1085,7 +1116,7 @@ export function App() {
   ];
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#0B0B0F] text-white overflow-hidden">
+    <div className="tinta-app flex h-full w-full flex-col bg-[#0B0B0F] text-white overflow-hidden">
       <div className="relative flex flex-1 overflow-hidden">
         {/* Sidebar (desktop) */}
         <aside
@@ -1211,15 +1242,18 @@ export function App() {
         </aside>
 
         {/* Main Content Area */}
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-[#0B0B0F]">
+        <main className="tinta-main relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-[#0B0B0F]">
           <div className="dynamic-glow pointer-events-none absolute inset-x-0 top-0 h-[340px]" />
 
           {/* Top Bar */}
           <header
             data-tauri-drag-region
-            className="relative z-10 flex h-12 shrink-0 items-center justify-between px-6"
+            className="tinta-top relative z-10 flex h-12 shrink-0 items-center justify-between px-6"
           >
             <div className="flex items-center gap-1.5">
+              <span className="mr-2 flex items-center gap-2 text-xl font-bold tracking-tight md:hidden">
+                <Activity size={22} className="text-[rgb(var(--accent-rgb))]" aria-hidden="true"/> Pulse
+              </span>
               {(history.length > 0 || forwardHistory.length > 0) && (
                 <>
                   <button
@@ -1242,6 +1276,8 @@ export function App() {
               )}
             </div>
             <div className="flex items-center gap-2">
+              <button type="button" aria-label="Ajustes" onClick={() => setShowSettings(true)}
+                className="grid h-11 w-11 place-items-center rounded-full md:hidden"><MoreHorizontal size={22}/></button>
               {availableUpdate && (
                 <button
                   type="button"
@@ -1261,7 +1297,7 @@ export function App() {
           </header>
 
           {/* Scrollable View Body */}
-          <div className="relative z-10 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 md:px-7 pb-8">
+          <div className="tinta-body relative z-10 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 md:px-7 pb-8">
             {viewError && (
               <div className="mb-5 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
                 {viewError}
@@ -1274,18 +1310,69 @@ export function App() {
               </div>
             ) : (
               <div className="animate-fade-in">
-                {view.type === "home" && home && (
-                  <div className="space-y-9">
+                {view.type === "home" && (
+                  <div className="space-y-6 md:space-y-9">
                     <div>
-                      <h1 className="text-3xl font-bold tracking-tight text-white">
-                        Inicio
-                      </h1>
-                      <p className="mt-1 text-sm text-white/45">
+                      <h1 className="text-3xl font-bold tracking-tight text-white">Inicio</h1>
+                      <p className="mt-1 hidden text-sm text-white/45 md:block">
                         Tu música en alta fidelidad desde {connection.serverUrl}
                       </p>
                     </div>
+                    <div className="tinta-resume grid gap-3 md:max-w-3xl md:grid-cols-2">
+                      {playerState.currentSong && (
+                        <button type="button" onClick={() => {
+                            if (window.matchMedia("(min-width: 768px)").matches) {
+                              if (!playerState.isPlaying) toggleActivePlayback();
+                            } else setShowMobileNowPlaying(true);
+                          }}
+                          className="tinta-continue flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-[rgb(var(--accent-rgb)/.10)] p-2.5 text-left">
+                          <CoverArt coverId={playerState.currentSong.coverArt} alt="" size={96}
+                            rounded="rounded-lg" className="h-11 w-11 shrink-0"/>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block truncate text-sm">Continuar desde {formatDuration(playerState.positionSecs)}</strong>
+                            <span className="block truncate text-xs text-white/55">{playerState.currentSong.title} · {playerState.currentSong.artist}</span>
+                          </span>
+                          <Play size={16} className="shrink-0 text-white/60"/>
+                        </button>
+                      )}
+                      {resumePeer && resumePeer.deviceId !== outputId && (
+                        <button type="button" onClick={async () => {
+                          try { await bringHere(resumePeer); }
+                          catch (error) { showToast(String(error)); }
+                        }} className="tinta-continue flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/[.04] p-2.5 text-left">
+                          <CoverArt coverId={resumePeer.coverArt} alt="" size={96} rounded="rounded-lg" className="h-11 w-11 shrink-0"/>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block truncate text-sm">Continuar desde {resumePeer.deviceName}</strong>
+                            <span className="block truncate text-xs text-white/55">{resumePeer.title} · {formatDuration(currentPosition(resumePeer))}</span>
+                          </span>
+                          <Play size={16} className="shrink-0 text-white/60"/>
+                        </button>
+                      )}
+                      {canRequest && <RequestStack jobs={requestActivity.jobs} onOpen={() => setShowRequests(true)}/>}
+                    </div>
 
-                    {home.recent.length > 0 && (
+                    {home && (
+                      <section className="md:hidden">
+                        <div className="mb-3 flex items-center justify-between">
+                          <h2 className="text-lg font-semibold">Álbumes</h2>
+                          <button type="button" onClick={() => navigate({type:"albums"})}
+                            className="min-h-10 text-xs font-medium text-[rgb(var(--accent-rgb))]">Ver todos</button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          {[...new Map([...home.recent, ...home.newest, ...home.frequent].map(album => [album.id, album])).values()].slice(0, 8).map(album => (
+                            <button key={album.id} type="button" onClick={() => navigate({type:"album",id:album.id})}
+                              className="min-w-0 text-left">
+                              <CoverArt coverId={album.coverArt} alt="" size={260}
+                                rounded="rounded-[10px]" className="aspect-square w-full"/>
+                              <strong className="mt-1.5 block truncate text-sm">{album.name}</strong>
+                              <span className="block truncate text-xs text-white/55">{album.artist}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                    <div className="hidden space-y-9 md:block">
+                    {home && home.recent.length > 0 && (
                       <AlbumSection
                         title="Escuchados recientemente"
                         albums={home.recent}
@@ -1294,7 +1381,7 @@ export function App() {
                         onOpenMenu={openAlbumMenu}
                       />
                     )}
-                    {home.newest.length > 0 && (
+                    {home && home.newest.length > 0 && (
                       <AlbumSection
                         title="Añadidos hace poco"
                         albums={home.newest}
@@ -1303,7 +1390,7 @@ export function App() {
                         onOpenMenu={openAlbumMenu}
                       />
                     )}
-                    {home.frequent.length > 0 && (
+                    {home && home.frequent.length > 0 && (
                       <AlbumSection
                         title="Más escuchados"
                         albums={home.frequent}
@@ -1312,6 +1399,7 @@ export function App() {
                         onOpenMenu={openAlbumMenu}
                       />
                     )}
+                    </div>
                   </div>
                 )}
 
@@ -1411,10 +1499,24 @@ export function App() {
                             <Shuffle className="h-4 w-4" />
                             Aleatorio
                           </button>
+                          <button type="button"
+                            onClick={() => handleToggleStarAlbum(albumDetail.album)}
+                            aria-label={albumDetail.album.starred ? "Quitar álbum de favoritos" : "Añadir álbum a favoritos"}
+                            aria-pressed={albumDetail.album.starred}
+                            className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.07] text-white/75 aria-pressed:text-[rgb(var(--accent-rgb))] md:hidden">
+                            <Heart className={`h-5 w-5 ${albumDetail.album.starred ? "fill-current" : ""}`}/>
+                          </button>
+                          <button type="button"
+                            disabled={!albumDetail.songs.length}
+                            onClick={() => setDownloadSelection({title: albumDetail.album.name, songs: albumDetail.songs})}
+                            aria-label="Descargar álbum"
+                            className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.07] text-white/75 disabled:opacity-30 md:hidden">
+                            {albumDetail.songs.length > 0 && albumDetail.songs.every(song => saved.has(song.id)) ? "✓" : <Download className="h-5 w-5"/>}
+                          </button>
                           <button
                             onClick={() => downloadAlbum(albumDetail.songs)}
                             title="Descargar álbum offline"
-                            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
+                            className="hidden md:flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
                           >
                             {albumDetail.songs.length > 0 && albumDetail.songs.every(s => saved.has(s.id)) ? "✓" : <Download className="h-4 w-4" />}
                           </button>
@@ -1745,7 +1847,7 @@ export function App() {
         </main>
 
         {/* Full-screen Lyrics Overlay */}
-        {showLyrics && (
+        {showLyrics && !showMobileNowPlaying && (
           <LyricsOverlay
             song={playback.currentSong}
             positionSecs={playback.positionSecs}
@@ -1770,11 +1872,13 @@ export function App() {
 
       {/* Bottom Playback Bar */}
       <PlayerBar
-        playback={playback}
+        playback={playerState}
+        remote={Boolean(remoteOutput)}
         showLyrics={showLyrics}
         showQueue={showQueue}
         currentQuality={config?.streamingQuality || "original"}
         onSelectQuality={async (quality, applyNow) => {
+          if (remoteOutput) return;
           try {
             const updated = await api.setQualityLive(quality, applyNow);
             setConfig(updated);
@@ -1787,13 +1891,13 @@ export function App() {
             showToast(typeof err === "string" ? err : String(err));
           }
         }}
-        onTogglePause={() => api.togglePause()}
-        onNext={() => api.nextTrack()}
-        onPrev={() => api.prevTrack()}
-        onSeek={(s) => api.seekTo(s)}
-        onVolume={(v) => api.setVolume(v)}
-        onToggleShuffle={() => api.setShuffle(!playback.shuffle)}
-        onCycleRepeat={(mode: RepeatMode) => api.setRepeat(mode)}
+        onTogglePause={toggleActivePlayback}
+        onNext={() => sendPlaybackControl("next", api.nextTrack)}
+        onPrev={() => sendPlaybackControl("prev", api.prevTrack)}
+        onSeek={seconds => sendPlaybackControl("seek", () => api.seekTo(seconds), seconds)}
+        onVolume={volume => sendPlaybackControl("volume", () => api.setVolume(volume), volume)}
+        onToggleShuffle={() => { if (!remoteOutput) void api.setShuffle(!playback.shuffle); }}
+        onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
         onToggleStar={handleToggleStarSong}
         onToggleLyrics={() => setShowLyrics((p) => !p)}
         onToggleQueue={() => setShowQueue((p) => !p)}
@@ -1806,27 +1910,23 @@ export function App() {
 
       {showMobileNowPlaying && (
         <MobileNowPlaying
-          playback={playback}
+          playback={playerState}
           currentQuality={config?.streamingQuality || "original"}
-          onClose={() => setShowMobileNowPlaying(false)}
-          onTogglePause={() => api.togglePause()}
-          onNext={() => api.nextTrack()}
-          onPrev={() => api.prevTrack()}
-          onSeek={(s) => api.seekTo(s)}
-          onToggleShuffle={() => api.setShuffle(!playback.shuffle)}
-          onCycleRepeat={(mode: RepeatMode) => api.setRepeat(mode)}
+          onClose={() => { setShowLyrics(false); setShowMobileNowPlaying(false); }}
+          onTogglePause={toggleActivePlayback}
+          onNext={() => sendPlaybackControl("next", api.nextTrack)}
+          onPrev={() => sendPlaybackControl("prev", api.prevTrack)}
+          onSeek={seconds => sendPlaybackControl("seek", () => api.seekTo(seconds), seconds)}
+          onToggleShuffle={() => { if (!remoteOutput) void api.setShuffle(!playback.shuffle); }}
+          onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
           onToggleStar={handleToggleStarSong}
-          onOpenLyrics={() => setShowLyrics(true)}
-          onDownloadSong={async (song) => {
-            const q = config?.downloadQuality || "mp3_320";
-            try {
-              await download(song, q);
-              showToast(`Descargada: ${song.title} (${q})`);
-            } catch (err) {
-              showToast(typeof err === "string" ? err : String(err));
-            }
-          }}
+          showLyrics={showLyrics}
+          onOpenSongContext={openSongContext}
+          onToggleLyrics={() => setShowLyrics(value => !value)}
+          onDownloadSong={song => setDownloadSelection({title: song.title, songs: [song]})}
+          remote={Boolean(remoteOutput)}
           onSelectQuality={async (quality, applyNow) => {
+            if (remoteOutput) return;
             try {
               const updated = await api.setQualityLive(quality, applyNow);
               setConfig(updated);
@@ -1844,6 +1944,16 @@ export function App() {
         />
       )}
 
+      {downloadSelection && (
+        <DownloadQualitySheet title={downloadSelection.title}
+          initialQuality={config?.downloadQuality || "mp3_320"}
+          onClose={() => setDownloadSelection(null)}
+          onConfirm={(quality: StreamingQuality) => {
+            const { songs } = downloadSelection;
+            setDownloadSelection(null);
+            void downloadAlbum(songs, quality);
+          }}/>
+      )}
       {showConnect && (
         <ConnectModal
           self={localOutput}
@@ -1865,17 +1975,19 @@ export function App() {
       )}
       {progress && <div role="status" className="truncate bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
       {/* Mobile Bottom Tab Bar (< 768px) */}
-      <nav className="safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
+      <nav className="tinta-tabs safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
         {[
           { id: "home", label: "Inicio", icon: Home, onClick: () => navigate({ type: "home" }) },
           { id: "search", label: "Buscar", icon: Search, onClick: () => setShowSearch(true) },
-          { id: "playlists", label: "Tu biblioteca", icon: ListMusic, onClick: () => navigate({type:"playlists"}) },
+          { id: "playlists", label: "Biblioteca", icon: ListMusic, onClick: () => navigate({type:"playlists"}) },
+          { id: "downloads", label: "Descargas", icon: Download, onClick: () => navigate({type:"downloads"}) },
         ].map((tab) => {
           const Icon = tab.icon;
           const active =
             (tab.id === "home" && !showSearch && view.type === "home") ||
             (tab.id === "search" && (showSearch || view.type === "request")) ||
-            (tab.id === "playlists" && !showSearch && !["home","request"].includes(view.type));
+            (tab.id === "downloads" && !showSearch && view.type === "downloads") ||
+            (tab.id === "playlists" && !showSearch && !["home","request","downloads"].includes(view.type));
           return (
             <button
               key={tab.id}
@@ -1898,12 +2010,25 @@ export function App() {
       {/* Cmd+K Search Modal */}
       {showSearch && (
         <CommandSearch
-          canRequest={Boolean(config?.musicReqUrl?.trim())}
-          onClose={() => setShowSearch(false)}
+          canRequest={canRequest}
+          initialQuery={searchPreset}
+          jobs={requestActivity.jobs}
+          jobsError={requestActivity.offline}
+          jobsRevision={requestActivity.revision}
+          onRequest={requestActivity.submit}
+          onShowRequests={() => { setShowSearch(false); setSearchPreset(""); setShowRequests(true); }}
+          historyKey={"pulse.search." + JSON.stringify([connection.serverUrl, connection.username])}
+          onClose={() => { setShowSearch(false); setSearchPreset(""); }}
           onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}
           onOpenArtist={(id) => navigate({ type: "artist", id })}
         />
+      )}
+
+      {showRequests && (
+        <RequestActivity jobs={requestActivity.jobs} offline={requestActivity.offline}
+          onRetry={requestActivity.retry} onRemove={requestActivity.remove} onClose={() => setShowRequests(false)}
+          onFind={title => { setShowRequests(false); setSearchPreset(title); setShowSearch(true); }}/>
       )}
 
       {/* Settings Modal */}

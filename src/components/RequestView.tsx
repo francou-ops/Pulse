@@ -23,12 +23,13 @@ interface RequestViewProps {
   onJobCompleted: () => void;
 }
 
-const ACTIVE_STATUSES = new Set(["searching", "downloading", "tagging"]);
+const ACTIVE_STATUSES = new Set(["queued", "searching", "downloading", "tagging"]);
 
 const STATUS_META: Record<
   MusicReqJob["status"],
   { label: string; color: string }
 > = {
+  queued: { label: "En espera", color: "text-white/55" },
   searching: { label: "Buscando", color: "text-amber-300" },
   downloading: { label: "Descargando", color: "text-sky-300" },
   tagging: { label: "Etiquetando + letra", color: "text-violet-300" },

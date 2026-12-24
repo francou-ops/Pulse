@@ -18,7 +18,7 @@ En **Álbumes**, selecciona un género y abre el disco. La flecha de descarga gu
 
 En Android, **Buscar** incluye canciones descargadas y permite llevar la consulta a **Pedir**. **Tu biblioteca** agrupa favoritos, álbumes, artistas, descargas y playlists. El botón + crea una playlist.
 
-En **Pulse Connect**, abre Pulse en ambos equipos y configura el mismo servicio `music-req` y la misma biblioteca Navidrome. Mientras escuchas, toca un dispositivo de la lista para enviarle la canción y la posición actual. El receptor necesita una versión de Pulse compatible con el traspaso. El origen se pausa cuando el destino informa que empezó a reproducir. «Traer aquí» recupera la canción del equipo indicado. Puedes cambiar el nombre que cada equipo anuncia desde el selector.
+En **Pulse Connect**, abre Pulse en ambos equipos y configura el mismo servicio `music-req` y la misma biblioteca Navidrome. Mientras escuchas, toca un dispositivo de la lista para enviarle la canción y la posición actual. El receptor necesita una versión de Pulse compatible con el traspaso. El origen se pausa cuando el destino informa que empezó a reproducir. «Traer aquí» recupera la canción del equipo indicado. Pulse anuncia el nombre configurado en el sistema y permite cambiarlo desde el selector. El reproductor muestra la canción y el progreso del equipo que está sonando. Sus controles de reproducción, pista, posición y volumen actúan sobre ese equipo. En Android, el motor de audio y la conexión siguen activos durante la reproducción en segundo plano. Ambos equipos necesitan una versión de Pulse que entienda el traspaso. Si music-req conserva la extensión de cola, Pulse envía hasta doce pistas siguientes.
 
 **TV y altavoces en tu red** busca receptores Google Cast y UPnP AVTransport por mDNS y SSDP. Los dos equipos deben compartir una red que permita el descubrimiento local. La TV necesita anunciar uno de esos protocolos. Pulse envía una canción por vez mediante una dirección HTTP temporal, accesible al receptor elegido. Mantén Pulse abierto durante el envío.
 
@@ -30,7 +30,7 @@ Para el APK instalado fuera de Google Play, activa el modo desarrollador de Andr
 
 ## Cómo conectar Pulse
 
-1. Al abrir Pulse por primera vez, ingresa:
+1. Al abrir Pulse por primera vez, puedes probar **Buscar servidores en mi red**. Pulse verifica los servicios de audio anunciados por mDNS y el nombre local `navidrome.local`. Si tu servidor no se anuncia, ingresa la dirección manualmente:
    - **URL del servidor:** p. ej. `http://localhost:4533` o `https://navidrome.example.com`
    - **Usuario** y **Contraseña** de Navidrome / OpenSubsonic.
 2. *(Opcional)* Para habilitar la pestaña **Pedir**, ve a **Ajustes → Servicio music-req**, ingresa la URL de tu servicio (p. ej. `http://localhost:5056`) y una API key opcional (se guarda en el Llavero del sistema).

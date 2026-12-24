@@ -1,5 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useState, type FormEvent } from "react";
-import { ArrowRight, Loader2, Lock, Server, User } from "lucide-react";
+import { ArrowRight, Loader2, Lock, Server, User, Wifi } from "lucide-react";
 import { api } from "../api";
 import type { ConnectionStatus } from "../types";
 
@@ -21,6 +22,25 @@ export function Onboarding({
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError || null);
+
+  const [servers, setServers] = useState<string[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryNote, setDiscoveryNote] = useState("");
+
+  async function discoverServers() {
+    setDiscovering(true);
+    setDiscoveryNote("");
+    try {
+      const found = await invoke<string[]>("discover_music_servers");
+      setServers(found);
+      if (found.length === 1 && !serverUrl.trim()) setServerUrl(found[0]);
+      if (!found.length) setDiscoveryNote("No se anunciaron servidores compatibles. Puedes ingresar la dirección manualmente.");
+    } catch (error) {
+      setDiscoveryNote(String(error));
+    } finally {
+      setDiscovering(false);
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -81,6 +101,18 @@ export function Onboarding({
           onSubmit={handleSubmit}
           className="space-y-4 rounded-2xl border border-white/[0.07] bg-[#14141B]/90 p-6 backdrop-blur-xl shadow-2xl"
         >
+          <div className="space-y-2">
+            <button type="button" disabled={discovering} onClick={() => void discoverServers()}
+              className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-white/[.06] px-3 text-left text-sm text-[rgb(var(--accent-rgb))] disabled:opacity-60">
+              {discovering ? <Loader2 size={17} className="animate-spin"/> : <Wifi size={17}/>}
+              {discovering ? "Buscando en tu red…" : "Buscar servidores en mi red"}
+            </button>
+            {servers.map(url => <button key={url} type="button" aria-pressed={url === serverUrl}
+              className="block w-full rounded-lg bg-white/[.04] p-2.5 text-left text-xs aria-pressed:bg-[rgb(var(--accent-rgb)/.15)]"
+              onClick={() => setServerUrl(url)}>{url}</button>)}
+            {discoveryNote && <p role="status" className="text-xs text-white/55">{discoveryNote}</p>}
+          </div>
+
           <div>
             <label className="mb-1.5 block text-xs font-medium text-white/60">
               URL del servidor

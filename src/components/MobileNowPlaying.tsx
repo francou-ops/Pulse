@@ -17,16 +17,18 @@ import {
 } from "lucide-react";
 import type { PlaybackState, RepeatMode, Song, StreamingQuality } from "../types";
 import { formatDuration } from "../utils";
+import { LyricsOverlay } from "./LyricsOverlay";
 import { CoverArt } from "./CoverArt";
 
 const QUALITY_OPTIONS: { value: StreamingQuality; label: string; desc: string }[] = [
-  { value: "original", label: "Original", desc: "FLAC / sin transcodificar" },
+  { value: "original", label: "Original", desc: "Sin transcodificar" },
   { value: "mp3_320", label: "MP3 320", desc: "Alta calidad" },
   { value: "mp3_192", label: "MP3 192", desc: "Equilibrado" },
   { value: "opus_160", label: "MP3 128", desc: "Ahorro de datos" },
 ];
 
 interface MobileNowPlayingProps {
+  remote?: boolean;
   playback: PlaybackState;
   currentQuality: StreamingQuality;
   onClose: () => void;
@@ -37,7 +39,9 @@ interface MobileNowPlayingProps {
   onToggleShuffle: () => void;
   onCycleRepeat: (mode: RepeatMode) => void;
   onToggleStar: (song: Song) => void;
-  onOpenLyrics: () => void;
+  onOpenSongContext: (song: Song, kind: "album" | "artist") => void;
+  showLyrics: boolean;
+  onToggleLyrics: () => void;
   onDownloadSong: (song: Song) => void;
   onSelectQuality: (quality: StreamingQuality, applyNow: boolean) => void;
   onAccent: (rgb: string) => void;
@@ -45,6 +49,7 @@ interface MobileNowPlayingProps {
 }
 
 export function MobileNowPlaying({
+  remote = false,
   playback,
   currentQuality,
   onClose,
@@ -55,7 +60,9 @@ export function MobileNowPlaying({
   onToggleShuffle,
   onCycleRepeat,
   onToggleStar,
-  onOpenLyrics,
+  onOpenSongContext,
+  showLyrics,
+  onToggleLyrics,
   onDownloadSong,
   onSelectQuality,
   onAccent,
@@ -90,9 +97,9 @@ export function MobileNowPlaying({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overscroll-contain overflow-x-hidden pulse-player-sheet ${closing ? "pulse-player-sheet-exit" : ""}`}
+      className={`tinta-expanded fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overscroll-contain overflow-x-hidden pulse-player-sheet ${closing ? "pulse-player-sheet-exit" : ""}`}
       onTouchStart={(e) => {
-        if ((e.target as HTMLElement).closest("button, input, [role=slider]")) return;
+        if ((e.target as HTMLElement).closest("button, input, [role=slider], [role=region]")) return;
         e.currentTarget.dataset.swipeY = String(e.touches[0]?.clientY ?? 0);
       }}
       onTouchEnd={(e) => {
@@ -134,6 +141,7 @@ export function MobileNowPlaying({
         </div>
         <button
           type="button"
+          disabled={remote}
           onClick={() => setShowQuality((v) => !v)}
           className="rounded-full p-2 text-white/75 transition hover:bg-white/10 hover:text-white"
           aria-label="Calidad de audio"
@@ -161,7 +169,7 @@ export function MobileNowPlaying({
                   }}
                   className={`rounded-xl border px-3 py-2 text-left transition ${
                     active
-                      ? "border-rose-400/60 bg-rose-500/20 text-white"
+                      ? "border-[rgb(var(--accent-rgb)/.55)] bg-[rgb(var(--accent-rgb)/.15)] text-[rgb(var(--accent-rgb))]"
                       : "border-white/10 bg-white/[0.04] text-white/70"
                   }`}
                 >
@@ -175,22 +183,33 @@ export function MobileNowPlaying({
       )}
 
       {/* Large Cover */}
-      <div className="relative my-6 flex flex-1 items-center justify-center">
-        <CoverArt
+      <div className="tinta-large-cover relative my-6 flex flex-1 items-center justify-center">
+        {showLyrics ? (
+          <LyricsOverlay embedded song={song} positionSecs={playback.positionSecs}
+            onSeek={onSeek} onClose={onToggleLyrics} onAccent={onAccent}/>
+        ) : <CoverArt
           coverId={song.coverArt}
           alt={song.title}
           size={512}
           rounded="rounded-2xl"
           onAccent={onAccent}
           className="aspect-square w-full max-w-[340px] shadow-2xl ring-1 ring-white/10 object-cover"
-        />
+        />}
       </div>
 
       {/* Song info + favorite */}
       <div className="relative flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xl font-bold text-white">{song.title}</div>
-          <div className="truncate text-sm text-white/60">{song.artist}</div>
+          <button type="button" onClick={() => onOpenSongContext(song, "album")}
+            title="Abrir álbum" aria-label={`Abrir álbum de ${song.title}`}
+            className="block max-w-full truncate text-left text-xl font-bold text-white hover:underline">
+            {song.title}
+          </button>
+          <button type="button" onClick={() => onOpenSongContext(song, "artist")}
+            title="Abrir artista" aria-label={`Abrir artista ${song.artist}`}
+            className="block max-w-full truncate py-1 text-left text-sm text-[rgb(var(--accent-rgb))] hover:underline">
+            {song.artist}
+          </button>
         </div>
         <button
           type="button"
@@ -249,8 +268,8 @@ export function MobileNowPlaying({
         />
         <div className="mt-1 flex justify-between text-[11px] text-white/45 tabular-nums">
           <span>{formatDuration(Math.floor(position))}</span>
-          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-white/75">
-            {playback.qualityLabel || currentQuality}
+          <span className="rounded bg-[rgb(var(--accent-rgb)/.15)] px-1.5 py-0.5 text-[10px] font-medium text-[rgb(var(--accent-rgb))]">
+            {remote ? "Salida remota" : playback.qualityLabel === "Original" ? (song.suffix?.toUpperCase() || "Original") : playback.qualityLabel || currentQuality}
           </span>
           <span>{formatDuration(Math.floor(duration))}</span>
         </div>
@@ -272,7 +291,7 @@ export function MobileNowPlaying({
         <button
           type="button"
           onClick={onTogglePause}
-          className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-[#0B0B0F] shadow-xl active:scale-95 transition"
+          className="flex h-16 w-16 items-center justify-center rounded-full bg-[rgb(var(--accent-rgb))] text-[#151418] shadow-xl active:scale-95 transition"
         >
           {playback.isLoading ? (
             <Loader2 className="h-7 w-7 animate-spin" />
@@ -303,35 +322,19 @@ export function MobileNowPlaying({
         </button>
       </div>
 
-      {/* Bottom quick actions */}
-      <div className="relative mt-6 flex items-center justify-around border-t border-white/10 pt-4">
-        <button
-          type="button"
-          onClick={() => {
-            close();
-            onOpenLyrics();
-          }}
-          className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
-        >
-          <Mic2 className="h-4 w-4" />
-          Letras
+      <div className="relative mt-6 flex items-center justify-center gap-2 border-t border-white/10 pt-3">
+        <button type="button" onClick={() => onDownloadSong(song)} aria-label="Descargar"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10">
+          <Download className="h-[18px] w-[18px]" />
         </button>
-        <button
-          type="button"
-          onClick={() => onDownloadSong(song)}
-          className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
-        >
-          <Download className="h-4 w-4" />
-          Descargar
+        <button type="button" onClick={onToggleLyrics} aria-pressed={showLyrics}
+          className="flex min-h-11 items-center gap-2 rounded-full px-3 text-xs font-medium text-white/75 hover:bg-white/10 aria-pressed:bg-[rgb(var(--accent-rgb)/.15)] aria-pressed:text-[rgb(var(--accent-rgb))]">
+          <Mic2 className="h-4 w-4" /> Letras
         </button>
         {onOpenConnect && (
-          <button
-            type="button"
-            onClick={onOpenConnect}
-            className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
-          >
-            <MonitorSpeaker className="h-4 w-4" />
-            Dispositivos
+          <button type="button" onClick={onOpenConnect}
+            className="flex min-h-11 items-center gap-2 rounded-full px-3 text-xs font-medium text-white/75 hover:bg-white/10">
+            <MonitorSpeaker className="h-4 w-4" /> Salida de audio
           </button>
         )}
       </div>

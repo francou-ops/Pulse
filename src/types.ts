@@ -187,11 +187,14 @@ export interface MusicReqRequestResponse {
 }
 
 export interface MusicReqJob {
+  type?: "track" | "album";
+  trackCount?: number;
+  tracksDone?: number;
   jobId: string;
   title: string;
   artist: string;
   coverUrl: string | null;
-  status: "searching" | "downloading" | "tagging" | "done" | "error";
+  status: "queued" | "searching" | "downloading" | "tagging" | "done" | "error";
   progress: number;
   speedBytesSec: number;
   etaSec: number | null;
