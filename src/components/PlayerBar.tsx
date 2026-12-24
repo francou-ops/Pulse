@@ -219,7 +219,7 @@ export function PlayerBar({
 
       {/* Mobile Mini-Player (< 768px) */}
       <div
-        className="flex md:hidden w-full items-center gap-2.5 overflow-hidden"
+        className="flex md:hidden w-full items-center gap-1.5 overflow-hidden rounded-2xl bg-[rgb(var(--accent-rgb)/.10)] px-1.5 py-1"
         onTouchStart={(e) => {
           const t = e.touches[0];
           if (!t) return;
@@ -290,8 +290,13 @@ export function PlayerBar({
                 <div className="truncate text-[13px] font-semibold text-white">
                   {song.title}
                 </div>
-                <div className="truncate text-[11px] text-white/50">
-                  {song.artist}
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-[11px] text-white/55">{song.artist}</span>
+                  {badge && !remote && (
+                    <span className="shrink-0 rounded bg-[rgb(var(--accent-rgb)/.16)] px-1 text-[9px] font-bold text-[rgb(var(--accent-rgb))]">
+                      {badge.format}{playback.qualityLabel.startsWith("MP3 ") ? " " + playback.qualityLabel.slice(4) : ""}
+                    </span>
+                  )}
                 </div>
               </>
             ) : (
@@ -303,18 +308,6 @@ export function PlayerBar({
         {onOpenConnect && <button aria-label="Pulse Connect" className="p-2 text-white/70" onClick={onOpenConnect}>
           <MonitorSpeaker className="h-5 w-5"/>
         </button>}
-        <button
-          type="button"
-          onClick={onToggleLyrics}
-          disabled={!song}
-          className={`rounded-lg p-2 transition disabled:opacity-30 ${
-            showLyrics ? "text-white" : "text-white/50"
-          }`}
-          style={showLyrics ? { color: "rgb(var(--accent-rgb))" } : undefined}
-        >
-          <Mic2 className="h-4 w-4" />
-        </button>
-
         <button
           type="button"
           onClick={onTogglePause}

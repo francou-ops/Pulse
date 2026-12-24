@@ -20,13 +20,14 @@ import { formatDuration } from "../utils";
 import { CoverArt } from "./CoverArt";
 
 const QUALITY_OPTIONS: { value: StreamingQuality; label: string; desc: string }[] = [
-  { value: "original", label: "Original", desc: "FLAC / sin transcodificar" },
+  { value: "original", label: "Original", desc: "Sin transcodificar" },
   { value: "mp3_320", label: "MP3 320", desc: "Alta calidad" },
   { value: "mp3_192", label: "MP3 192", desc: "Equilibrado" },
   { value: "opus_160", label: "MP3 128", desc: "Ahorro de datos" },
 ];
 
 interface MobileNowPlayingProps {
+  remote?: boolean;
   playback: PlaybackState;
   currentQuality: StreamingQuality;
   onClose: () => void;
@@ -45,6 +46,7 @@ interface MobileNowPlayingProps {
 }
 
 export function MobileNowPlaying({
+  remote = false,
   playback,
   currentQuality,
   onClose,
@@ -134,6 +136,7 @@ export function MobileNowPlaying({
         </div>
         <button
           type="button"
+          disabled={remote}
           onClick={() => setShowQuality((v) => !v)}
           className="rounded-full p-2 text-white/75 transition hover:bg-white/10 hover:text-white"
           aria-label="Calidad de audio"
@@ -161,7 +164,7 @@ export function MobileNowPlaying({
                   }}
                   className={`rounded-xl border px-3 py-2 text-left transition ${
                     active
-                      ? "border-rose-400/60 bg-rose-500/20 text-white"
+                      ? "border-[rgb(var(--accent-rgb)/.55)] bg-[rgb(var(--accent-rgb)/.15)] text-[rgb(var(--accent-rgb))]"
                       : "border-white/10 bg-white/[0.04] text-white/70"
                   }`}
                 >
@@ -249,8 +252,8 @@ export function MobileNowPlaying({
         />
         <div className="mt-1 flex justify-between text-[11px] text-white/45 tabular-nums">
           <span>{formatDuration(Math.floor(position))}</span>
-          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-white/75">
-            {playback.qualityLabel || currentQuality}
+          <span className="rounded bg-[rgb(var(--accent-rgb)/.15)] px-1.5 py-0.5 text-[10px] font-medium text-[rgb(var(--accent-rgb))]">
+            {remote ? "Salida remota" : playback.qualityLabel === "Original" ? (song.suffix?.toUpperCase() || "Original") : playback.qualityLabel || currentQuality}
           </span>
           <span>{formatDuration(Math.floor(duration))}</span>
         </div>

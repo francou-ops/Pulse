@@ -34,6 +34,7 @@ import { ConnectModal, currentPosition, type ConnectDevice } from "./components/
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { CoverArt } from "./components/CoverArt";
 import { DeleteServerModal } from "./components/DeleteServerModal";
+import { DownloadQualitySheet } from "./components/DownloadQualitySheet";
 import { DownloadsView } from "./components/DownloadsView";
 import { LyricsOverlay } from "./components/LyricsOverlay";
 import { MobileNowPlaying } from "./components/MobileNowPlaying";
@@ -60,6 +61,7 @@ import type {
   RepeatMode,
   Song,
   StarredData,
+  StreamingQuality,
 } from "./types";
 import { totalDurationLabel } from "./utils";
 
@@ -136,6 +138,7 @@ export function App() {
   const [deleteAlbum, setDeleteAlbum] = useState<Album | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [showMobileNowPlaying, setShowMobileNowPlaying] = useState(false);
+  const [downloadSelection, setDownloadSelection] = useState<{title: string; songs: Song[]} | null>(null);
   const [showConnect, setShowConnect] = useState(false);
   const [favoriteGenre, setFavoriteGenre] = useState<string>("Todos");
   const [connectDeviceId] = useState<string>(() => {
@@ -330,8 +333,8 @@ export function App() {
     return job;
   }
 
-  async function downloadAlbum(songs: Song[]) {
-    const jobs = await Promise.allSettled(songs.map(song => download(song,config?.downloadQuality)));
+  async function downloadAlbum(songs: Song[], quality = config?.downloadQuality) {
+    const jobs = await Promise.allSettled(songs.map(song => download(song, quality)));
     const ok = jobs.filter(j => j.status === "fulfilled").length;
     showToast(`Descargadas ${ok}/${songs.length} canciones`);
   }
@@ -538,7 +541,8 @@ export function App() {
 
   useEffect(() => {
     const onBack = () => {
-      if (showConnect) setShowConnect(false);
+      if (downloadSelection) setDownloadSelection(null);
+      else if (showConnect) setShowConnect(false);
       else if (deleteAlbum) setDeleteAlbum(null);
       else if (infoSong) setInfoSong(null);
       else if (contextMenu) setContextMenu(null);
@@ -552,7 +556,7 @@ export function App() {
     };
     window.addEventListener("pulse-android-back", onBack);
     return () => window.removeEventListener("pulse-android-back", onBack);
-  }, [showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
+  }, [downloadSelection, showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
     showQueue, showLyrics, showMobileNowPlaying, history.length, goBack, view.type]);
 
   const goForward = useCallback(() => {
@@ -1383,10 +1387,24 @@ export function App() {
                             <Shuffle className="h-4 w-4" />
                             Aleatorio
                           </button>
+                          <button type="button"
+                            onClick={() => handleToggleStarAlbum(albumDetail.album)}
+                            aria-label={albumDetail.album.starred ? "Quitar álbum de favoritos" : "Añadir álbum a favoritos"}
+                            aria-pressed={albumDetail.album.starred}
+                            className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.07] text-white/75 aria-pressed:text-[rgb(var(--accent-rgb))] md:hidden">
+                            <Heart className={`h-5 w-5 ${albumDetail.album.starred ? "fill-current" : ""}`}/>
+                          </button>
+                          <button type="button"
+                            disabled={!albumDetail.songs.length}
+                            onClick={() => setDownloadSelection({title: albumDetail.album.name, songs: albumDetail.songs})}
+                            aria-label="Descargar álbum"
+                            className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.07] text-white/75 disabled:opacity-30 md:hidden">
+                            {albumDetail.songs.length > 0 && albumDetail.songs.every(song => saved.has(song.id)) ? "✓" : <Download className="h-5 w-5"/>}
+                          </button>
                           <button
                             onClick={() => downloadAlbum(albumDetail.songs)}
                             title="Descargar álbum offline"
-                            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
+                            className="hidden md:flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 transition hover:bg-white/[0.14] hover:text-white"
                           >
                             {albumDetail.songs.length > 0 && albumDetail.songs.every(s => saved.has(s.id)) ? "✓" : <Download className="h-4 w-4" />}
                           </button>
@@ -1791,15 +1809,8 @@ export function App() {
           onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
           onToggleStar={handleToggleStarSong}
           onOpenLyrics={() => setShowLyrics(true)}
-          onDownloadSong={async (song) => {
-            const q = config?.downloadQuality || "mp3_320";
-            try {
-              await download(song, q);
-              showToast(`Descargada: ${song.title} (${q})`);
-            } catch (err) {
-              showToast(typeof err === "string" ? err : String(err));
-            }
-          }}
+          onDownloadSong={song => setDownloadSelection({title: song.title, songs: [song]})}
+          remote={Boolean(remoteOutput)}
           onSelectQuality={async (quality, applyNow) => {
             if (remoteOutput) return;
             try {
@@ -1819,6 +1830,16 @@ export function App() {
         />
       )}
 
+      {downloadSelection && (
+        <DownloadQualitySheet title={downloadSelection.title}
+          initialQuality={config?.downloadQuality || "mp3_320"}
+          onClose={() => setDownloadSelection(null)}
+          onConfirm={(quality: StreamingQuality) => {
+            const { songs } = downloadSelection;
+            setDownloadSelection(null);
+            void downloadAlbum(songs, quality);
+          }}/>
+      )}
       {showConnect && (
         <ConnectModal
           self={localOutput}
