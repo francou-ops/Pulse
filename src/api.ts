@@ -25,51 +25,56 @@ import type {
   StreamingQuality,
 } from "./types";
 
-// Tiny in-memory LRU cache (max 24 entries) to keep WebView Graphics & Media RAM ultra-low
 const MEMORY_COVER_LIMIT = 24;
+const MEMORY_COVER_BYTES = 2 * 1024 * 1024;
 const memoryCoverCache = new Map<string, CoverArtPayload>();
 const pendingCovers = new Map<string, Promise<CoverArtPayload>>();
-
+let memoryCoverBytes = 0;
 let generation = 0;
+
+function coverBytes(payload: CoverArtPayload): number {
+  // Budget two bytes per UTF-16 code unit, independent of WebKit string compression.
+  return 2 * payload.dataUrl.length;
+}
+
 export function clearMemoryCoverCache() {
   generation++;
   pendingCovers.clear();
   memoryCoverCache.clear();
+  memoryCoverBytes = 0;
 }
 
-export async function fetchCoverArt(
-  coverId: string,
-  size = 480
-): Promise<CoverArtPayload> {
-  const key = `${generation}_${coverId}_${size}`;
+function loadCover(cacheKey: string, load: () => Promise<CoverArtPayload>): Promise<CoverArtPayload> {
+  const currentGeneration = generation;
+  const key = `${currentGeneration}_${cacheKey}`;
   const hit = memoryCoverCache.get(key);
   if (hit) {
-    // Refresh LRU order
     memoryCoverCache.delete(key);
     memoryCoverCache.set(key, hit);
-    return hit;
+    return Promise.resolve(hit);
   }
+
   const existing = pendingCovers.get(key);
   if (existing) return existing;
-
-  const promise = invoke<CoverArtPayload>("get_cover_art", {
-    coverId,
-    size,
-  })
-    .then((payload) => {
-      if (memoryCoverCache.size >= MEMORY_COVER_LIMIT) {
-        const oldestKey = memoryCoverCache.keys().next().value;
-        if (oldestKey) memoryCoverCache.delete(oldestKey);
-      }
-      memoryCoverCache.set(key, payload);
-      return payload;
-    })
-    .finally(() => {
-      pendingCovers.delete(key);
-    });
-
+  const promise = load().then(payload => {
+    const bytes = coverBytes(payload);
+    if (currentGeneration !== generation || bytes > MEMORY_COVER_BYTES) return payload;
+    for (const [oldestKey, oldest] of memoryCoverCache) {
+      if (memoryCoverCache.size < MEMORY_COVER_LIMIT && memoryCoverBytes + bytes <= MEMORY_COVER_BYTES) break;
+      memoryCoverCache.delete(oldestKey);
+      memoryCoverBytes -= coverBytes(oldest);
+    }
+    memoryCoverCache.set(key, payload);
+    memoryCoverBytes += bytes;
+    return payload;
+  }).finally(() => pendingCovers.delete(key));
   pendingCovers.set(key, promise);
   return promise;
+}
+
+export function fetchCoverArt(coverId: string, size = 480): Promise<CoverArtPayload> {
+  return loadCover(`library_${size}_${coverId}`, () =>
+    invoke<CoverArtPayload>("get_cover_art", { coverId, size }));
 }
 
 export const api = {
@@ -164,31 +169,8 @@ export const api = {
   musicReqLibrary: () => invoke<ServerLibraryArtist[]>("music_req_library"),
   musicReqDeleteLibrary: (pin: string, path: string) =>
     invoke<void>("music_req_delete_library", { pin, path }),
-  fetchRemoteImage: async (url: string): Promise<CoverArtPayload> => {
-    const key = `remote_${url}`;
-    const hit = memoryCoverCache.get(key);
-    if (hit) {
-      memoryCoverCache.delete(key);
-      memoryCoverCache.set(key, hit);
-      return hit;
-    }
-    const existing = pendingCovers.get(key);
-    if (existing) return existing;
-    const promise = invoke<CoverArtPayload>("fetch_remote_image", { url })
-      .then((payload) => {
-        if (memoryCoverCache.size >= MEMORY_COVER_LIMIT) {
-          const oldestKey = memoryCoverCache.keys().next().value;
-          if (oldestKey) memoryCoverCache.delete(oldestKey);
-        }
-        memoryCoverCache.set(key, payload);
-        return payload;
-      })
-      .finally(() => {
-        pendingCovers.delete(key);
-      });
-    pendingCovers.set(key, promise);
-    return promise;
-  },
+  fetchRemoteImage: (url: string) =>
+    loadCover(`remote_${url}`, () => invoke<CoverArtPayload>("fetch_remote_image", { url })),
 
   listDownloads: () => invoke<import("./types").DownloadedTrack[]>("list_downloads"),
   downloadSong: (song: Song, quality?: StreamingQuality) =>
