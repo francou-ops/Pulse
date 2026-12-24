@@ -233,7 +233,9 @@ impl Worker {
             return Err("Completa el usuario y la credencial".into());
         }
         let library = Library::connect(&server, credential.clone()).await?;
-        config::store_password(&server.user, &credential_scope(&server), &credential)?;
+        credential_entry(&server)?
+            .set_password(&credential)
+            .map_err(|error| format!("No se pudo guardar la credencial en el llavero: {error}"))?;
         self.session
             .set("server", &server)
             .map_err(|e| e.to_string())?;
@@ -535,7 +537,7 @@ impl Worker {
 
     async fn run(mut self, mut receiver: mpsc::UnboundedReceiver<Input>) {
         if let Ok(Some(server)) = self.session.get::<Server>("server") {
-            if let Ok(password) = config::load_password(&server.user, &credential_scope(&server)) {
+            if let Ok(password) = credential_entry(&server).and_then(|entry| entry.get_password().map_err(|error| error.to_string())) {
                 if let Err(error) = self.connect(server, password).await {
                     let _ = self
                         .window
@@ -618,8 +620,9 @@ async fn download_original(provider: Arc<dyn PlaybackProvider>, song: Song) -> R
     .map_err(|error| error.to_string())?
 }
 
-fn credential_scope(server: &Server) -> String {
-    format!("pulse-native:{}:{}", server.provider, server.url)
+fn credential_entry(server: &Server) -> Result<keyring::Entry, String> {
+    let account = format!("{}@{}:{}", server.user, server.provider, server.url);
+    keyring::Entry::new("cl.pulse.native.preview", &account).map_err(|error| error.to_string())
 }
 
 fn clock(seconds: f64) -> String {

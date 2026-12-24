@@ -4,6 +4,10 @@ Cliente de escritorio en desarrollo para macOS y Linux. Slint se compila como pa
 
 Para generar el binario, ejecuta **cargo build --manifest-path native/Cargo.toml --locked --release**. En Debian y Ubuntu, la compilación requiere pkg-config, libasound2-dev y libdbus-1-dev. GitHub Actions genera binarios de prueba y comprueba sus dependencias dinámicas. El binario experimental usa su propio directorio de datos y guarda las credenciales en el llavero.
 
+## Vista previa de macOS
+
+GitHub Actions genera un DMG para Apple Silicon. Arrastra **Pulse Native.app** a Aplicaciones. Su identificador es **cl.pulse.native.preview**. La base de datos, caché y descargas quedan en **~/Library/Application Support/PulseNative** y las credenciales usan un servicio propio en el llavero. La vista previa se firma ad hoc para pruebas y no se notariza.
+
 ## Implementación actual
 
 - Biblioteca Slint con filas virtualizadas, álbumes paginados, búsqueda de canciones, favoritos y lectura de playlists. Se reutilizan los modelos, el motor Rodio, la integración multimedia, la caché de disco y el cliente OpenSubsonic.
