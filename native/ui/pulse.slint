@@ -25,12 +25,14 @@ component IconButton inherits Rectangle {
 
 component AlbumCard inherits Rectangle {
     in property <LibraryRow> entry;
+    in property <int> generation;
     callback activate();
     callback request-cover();
     border-radius: 16px;
     background: hit.has-hover ? #ffffff0d : transparent;
     animate background { duration: 160ms; }
     init => { root.request-cover(); }
+    changed generation => { root.request-cover(); }
     VerticalLayout {
         padding: 8px;
         spacing: 4px;
@@ -177,7 +179,7 @@ export component PulseWindow inherits Window {
             }
             Rectangle {
                 background: #0b0b0f;
-                Rectangle { height: 340px; background: @linear-gradient(165deg, #231734 0%, #0b0b0f 85%); }
+                Rectangle { height: 340px; background: @linear-gradient(165deg, root.accent.transparentize(0.82) 0%, #0b0b0f 85%); }
                 VerticalLayout {
                     padding: 28px;
                     spacing: 10px;
@@ -199,7 +201,9 @@ export component PulseWindow inherits Window {
                         text: "Reproducir desde el servidor";
                         checked <=> root.stream-only;
                     }
-                    if root.grid: ListView {
+                    if root.grid: grid-view := ListView {
+                        property <int> generation: root.view-id;
+                        changed generation => { self.viewport-y = 0px; }
                         vertical-stretch: 1;
                         for group in root.grid-count: Rectangle {
                             height: (self.width - 60px) / 4 + 53px;
@@ -209,6 +213,7 @@ export component PulseWindow inherits Window {
                                     horizontal-stretch: 1;
                                     if group * 4 + column < root.entries.length: AlbumCard {
                                         entry: root.entries[group * 4 + column];
+                                        generation: root.view-id;
                                         request-cover => { root.load-cover(root.view-id, group * 4 + column); }
                                         activate => { root.open-row(group * 4 + column, root.stream-only); }
                                     }

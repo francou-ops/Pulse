@@ -206,6 +206,7 @@ struct Worker {
     more: bool,
     view_id: Arc<AtomicI32>,
     tile_slots: Arc<tokio::sync::Semaphore>,
+    requested_tiles: std::cell::RefCell<HashSet<usize>>,
     grid_start: usize,
     remote_pages: bool,
     visible_title: std::cell::RefCell<String>,
@@ -236,6 +237,7 @@ impl Worker {
             rows = rows.into_iter().skip(self.grid_start).take(PAGE).collect();
         }
         let id = self.view_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.requested_tiles.borrow_mut().clear();
         let _ = self.window.upgrade_in_event_loop(move |window| {
             let entries: Vec<_> = rows
                 .into_iter()
@@ -524,7 +526,9 @@ impl Worker {
                 }
             }
             Input::Tile(id, index) => {
-                if self.view_id.load(Ordering::Relaxed) != id {
+                if self.view_id.load(Ordering::Relaxed) != id
+                    || !self.requested_tiles.borrow_mut().insert(index)
+                {
                     return Ok(());
                 }
                 let cover = match &self.view {
@@ -601,6 +605,16 @@ impl Worker {
                 let Some(path) = path else {
                     return Ok(());
                 };
+                let accent = std::fs::read_to_string(path.with_extension("meta"))
+                    .ok()
+                    .and_then(|metadata| {
+                        let mut channels = metadata
+                            .lines()
+                            .nth(1)?
+                            .split(',')
+                            .map(|component| component.trim().parse::<u8>().ok());
+                        Some((channels.next()??, channels.next()??, channels.next()??))
+                    });
                 let pixels = tokio::task::spawn_blocking(move || read_cover(path, 320))
                     .await
                     .map_err(|error| error.to_string())??;
@@ -621,6 +635,9 @@ impl Worker {
                                 &bytes, width, height,
                             );
                         window.set_artwork(slint::Image::from_rgba8(buffer));
+                        if let Some((r, g, b)) = accent {
+                            window.set_accent(slint::Color::from_rgb_u8(r, g, b));
+                        }
                     }
                 });
             }
@@ -822,6 +839,7 @@ fn main() -> anyhow::Result<()> {
         more: false,
         view_id: Arc::new(AtomicI32::new(0)),
         tile_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+        requested_tiles: std::cell::RefCell::new(HashSet::new()),
         grid_start: 0,
         remote_pages: false,
         visible_title: std::cell::RefCell::new(String::new()),
@@ -977,6 +995,7 @@ fn main() -> anyhow::Result<()> {
             if visible_song.borrow().as_deref() != Some(&song.id) {
                 *visible_song.borrow_mut() = Some(song.id.clone());
                 window.set_artwork(slint::Image::default());
+                window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
                 if let Some(cover) = song.cover_art {
                     let _ = sender_art.send(Input::Artwork(song.id, cover));
                 }
