@@ -47,7 +47,7 @@ interface PlayerBarProps {
   onCycleRepeat: (next: RepeatMode) => void;
   onToggleStar: (song: Song) => void;
   onToggleLyrics: () => void;
-  onToggleQueue: () => void;
+  onToggleQueue?: () => void;
   onAccent: (rgb: string) => void;
   onOpenAlbum: (albumId: string) => void;
   onOpenArtist: (artistId: string) => void;
@@ -537,27 +537,29 @@ export function PlayerBar({
             <SkipForward className="h-[18px] w-[18px] fill-current" />
           </button>
 
-          <button
-            disabled={remote}
-            onClick={() => onCycleRepeat(nextRepeat)}
-            title={`Repetir: ${playback.repeat}`}
-            className={`transition ${
-              playback.repeat !== "off"
-                ? "text-white"
-                : "text-white/40 hover:text-white/80"
-            }`}
-            style={
-              playback.repeat !== "off"
-                ? { color: "rgb(var(--accent-rgb))" }
-                : undefined
-            }
-          >
-            {playback.repeat === "one" ? (
-              <Repeat1 className="h-[15px] w-[15px]" />
-            ) : (
-              <Repeat className="h-[15px] w-[15px]" />
-            )}
-          </button>
+          {onToggleQueue && (
+            <button
+              disabled={remote}
+              onClick={() => onCycleRepeat(nextRepeat)}
+              title={`Repetir: ${playback.repeat}`}
+              className={`transition ${
+                playback.repeat !== "off"
+                  ? "text-white"
+                  : "text-white/40 hover:text-white/80"
+              }`}
+              style={
+                playback.repeat !== "off"
+                  ? { color: "rgb(var(--accent-rgb))" }
+                  : undefined
+              }
+            >
+              {playback.repeat === "one" ? (
+                <Repeat1 className="h-[15px] w-[15px]" />
+              ) : (
+                <Repeat className="h-[15px] w-[15px]" />
+              )}
+            </button>
+          )}
         </div>
 
         <div className="flex w-full items-center gap-2.5">
