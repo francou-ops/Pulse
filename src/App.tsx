@@ -30,6 +30,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, clearMemoryCoverCache } from "./api";
+import { AlbumGrid } from "./components/AlbumGrid";
 import { CommandSearch } from "./components/CommandSearch";
 import { ConnectModal, currentPosition, type ConnectDevice } from "./components/ConnectModal";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
@@ -379,6 +380,11 @@ export function App() {
   }, [deviceName]);
 
   const outputId = remoteOutput?.deviceId;
+  const latestOutput = useRef(remoteOutput);
+  latestOutput.current = remoteOutput;
+  useEffect(() => {
+    if (androidDevice) void invoke("set_android_connect_output", {output: latestOutput.current}).catch(() => {});
+  }, [androidDevice, outputId]);
   const [resumePeer, setResumePeer] = useState<ConnectDevice | null>(null);
   useEffect(() => {
     setResumePeer(null);
@@ -1588,8 +1594,7 @@ export function App() {
                         <button key={g} aria-pressed={g === albumGenre} onClick={() => setAlbumGenre(g)}
                           className="rounded-full bg-white/10 px-4 py-2 text-xs aria-pressed:bg-white aria-pressed:text-black">{g || "Todos"}</button>)}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {visibleAlbums.map((album) => (
+                    <AlbumGrid albums={visibleAlbums} renderAlbum={album => (
                         <AlbumCard
                           key={album.id}
                           downloaded={album.songCount>0 && albumCounts.get(album.id) === album.songCount}
@@ -1608,8 +1613,7 @@ export function App() {
                           onPlay={() => handlePlayAlbum(album.id)}
                           onOpenMenu={openAlbumMenu}
                         />
-                      ))}
-                    </div>
+                    )} />
                   </div>
                 )}
 

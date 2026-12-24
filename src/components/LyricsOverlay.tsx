@@ -25,9 +25,39 @@ export function LyricsOverlay({
   const [loading, setLoading] = useState(false);
   const lyricsScroller = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const following = useRef(true);
+  const scrollTimer = useRef<number>();
+  const [browsing, setBrowsing] = useState(false);
+
+  function resumeFollowing() {
+    window.clearTimeout(scrollTimer.current);
+    following.current = true;
+    setBrowsing(false);
+  }
+
+  function browseLyrics() {
+    window.clearTimeout(scrollTimer.current);
+    if (!following.current || !activeLineRef.current) return;
+    following.current = false;
+    setBrowsing(true);
+    const scroller = lyricsScroller.current;
+    if (scroller) scroller.scrollTo({top: scroller.scrollTop, behavior: "instant"});
+  }
+
+  function followIfCentered() {
+    const scroller = lyricsScroller.current;
+    const line = activeLineRef.current;
+    if (following.current || !scroller || !line) return;
+    const bounds = scroller.getBoundingClientRect();
+    const active = line.getBoundingClientRect();
+    if (Math.abs((active.top + active.bottom - bounds.top - bounds.bottom) / 2) <= bounds.height * .16) {
+      resumeFollowing();
+    }
+  }
 
   useEffect(() => {
     let active = true;
+    resumeFollowing();
     if (!song) {
       setLyrics(null);
       return;
@@ -68,14 +98,16 @@ export function LyricsOverlay({
   useEffect(() => {
     const line = activeLineRef.current;
     const scroller = lyricsScroller.current;
-    if (!line) return;
-    if (embedded && scroller) {
-      const offset = line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      scroller.scrollTo({top: scroller.scrollTop + offset - (scroller.clientHeight - line.clientHeight) / 2, behavior: "smooth"});
-    } else {
-      line.scrollIntoView({behavior: "smooth", block: "center"});
-    }
-  }, [activeIndex, embedded]);
+    if (browsing || !following.current || !line || !scroller) return;
+    const offset = line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({
+      top: scroller.scrollTop + offset - (scroller.clientHeight - line.clientHeight) / 2,
+      behavior: reducedMotion ? "instant" : "smooth",
+    });
+  }, [activeIndex, browsing]);
+
+  useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -152,7 +184,14 @@ export function LyricsOverlay({
         </div>}
 
         {/* Right: Synced Lyrics */}
-        <div ref={lyricsScroller} className={embedded ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6" : "flex h-full flex-1 flex-col overflow-y-auto py-24 px-5 scroll-smooth"}>
+        <div ref={lyricsScroller} onWheel={browseLyrics} onTouchMove={browseLyrics}
+          onPointerDown={event => { if (event.target === event.currentTarget) browseLyrics(); }}
+          onKeyDown={event => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) browseLyrics(); }}
+          onScroll={() => {
+            if (following.current) return;
+            window.clearTimeout(scrollTimer.current);
+            scrollTimer.current = window.setTimeout(followIfCentered, 350);
+          }} className={embedded ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6" : "flex h-full flex-1 flex-col overflow-y-auto py-24 px-5"}>
           {!song ? (
             <div className="m-auto text-center text-white/40">
               <Mic2 className="mx-auto mb-3 h-10 w-10 opacity-40" />
@@ -172,7 +211,7 @@ export function LyricsOverlay({
                   <button
                     key={`${line.timeMs}-${i}`}
                     ref={isActive ? activeLineRef : null}
-                    onClick={() => onSeek(line.timeMs / 1000)}
+                    onClick={() => { onSeek(line.timeMs / 1000); resumeFollowing(); }}
                     className={`block w-full origin-left text-left text-2xl md:text-3xl font-bold leading-snug tracking-tight transition-all duration-300 ${
                       isActive
                         ? "scale-[1.02] text-white opacity-100"
@@ -204,6 +243,10 @@ export function LyricsOverlay({
           )}
         </div>
       </div>
+      {browsing && <button type="button" onClick={resumeFollowing}
+        className="absolute bottom-2 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#292733] px-4 py-2 text-xs text-white shadow-lg">
+        Volver a la letra actual
+      </button>}
     </div>
   );
 }

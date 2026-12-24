@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Laptop, Loader2, Pause, Play, Radio, RefreshCw, SkipBack, SkipForward, Smartphone, Tv, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Check, Laptop, Loader2, Pause, Play, Radio, RefreshCw, SkipBack, SkipForward, Smartphone, Tv, Volume2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 
 export interface ConnectDevice {
@@ -35,6 +35,30 @@ interface Props {
   onReceiver: (receiver: {id: string; name: string} | null) => void;
   receiver: {id: string; name: string} | null;
   onClose: () => void;
+}
+
+function RemoteVolume({ device, onError }: { device: ConnectDevice; onError: (error: string) => void }) {
+  const volume = Math.round(100 * (device.volume ?? 1));
+  const [draft, setDraft] = useState<number | null>(null);
+  const timer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const displayed = draft ?? volume;
+  return <label className="mt-3 flex items-center gap-3 rounded-xl bg-white/5 px-3 py-3 text-xs">
+    <Volume2 size={17} className="shrink-0" />
+    <span className="min-w-0 max-w-36 truncate">Volumen de {device.deviceName}</span>
+    <input type="range" min={0} max={100} value={displayed}
+      className="min-w-0 flex-1 accent-violet-300" onChange={event => {
+        const next = Number(event.currentTarget.value);
+        setDraft(next);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => {
+          void api.connectSendCommand({targetDeviceId: device.deviceId, action: "volume", value: next / 100})
+            .then(() => { timer.current = window.setTimeout(() => setDraft(null), 1800); })
+            .catch(error => { setDraft(null); onError(String(error)); });
+        }, 150);
+      }}/>
+    <output className="w-8 text-right tabular-nums">{displayed}%</output>
+  </label>;
 }
 
 export function ConnectModal({ self, output, relayConfigured, onSelect, onBringHere, onReceiver, receiver, onClose }: Props) {
@@ -151,6 +175,7 @@ export function ConnectModal({ self, output, relayConfigured, onSelect, onBringH
             <button key={action} type="button" aria-label={label} disabled={Boolean(busy)} className="rounded-full bg-white/10 p-3"
               onClick={() => void run("controls", () => api.connectSendCommand({targetDeviceId:selected.deviceId,action}))}><Icon size={18}/></button>)}
         </div>}
+        {selected && !receiver && <RemoteVolume key={selected.deviceId} device={selected} onError={setError} />}
         {!relayConfigured && <p className="mt-3 text-xs text-white/60">Configura el mismo servicio music-req en tus dispositivos para elegir entre ellos.</p>}
         {relayError && <p role="status" className="mt-3 text-xs text-amber-200">Pulse Connect no pudo consultar el servicio music-req.</p>}
         <div className="mt-5 border-t border-white/10 pt-4">

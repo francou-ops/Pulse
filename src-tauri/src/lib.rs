@@ -669,6 +669,14 @@ async fn connect_send_command(
     state.music_req.connect_send_command(&url, payload).await
 }
 
+#[tauri::command]
+fn set_android_connect_output(app: tauri::AppHandle, output: Option<serde_json::Value>) {
+    #[cfg(target_os = "android")]
+    android::set_output(&app, output);
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, output);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -770,6 +778,7 @@ pub fn run() {
             connect::connect_device_name,
             connect_get_devices,
             connect_send_command,
+            set_android_connect_output,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

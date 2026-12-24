@@ -11,6 +11,8 @@ import app.tauri.annotation.PermissionCallback
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.VolumeProvider
 import android.media.MediaDescription
 import android.media.MediaMetadata
 import android.media.browse.MediaBrowser.MediaItem
@@ -39,7 +41,15 @@ private object Player {
     var tracks = mutableListOf<MediaItem>()
     val commands = ConcurrentLinkedQueue<JSObject>()
     fun send(action: String, value: Any? = null) {
-        commands.add(JSObject().apply { put("command", action); put("value", value) })
+        val target = state.optString("remoteId")
+        if (action == "volume") commands.removeIf {
+            it.optString("command") == "volume" && it.optString("target") == target
+        }
+        commands.add(JSObject().apply {
+            put("command", action)
+            put("value", value)
+            if (target.isNotEmpty()) put("target", target)
+        })
     }
 }
 
@@ -186,6 +196,43 @@ class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
 class MediaPlaybackService : MediaBrowserService() {
     private lateinit var session: MediaSession
     private val channel = "pulse.playback"
+    private var volumeProvider: VolumeProvider? = null
+    private var volumeRoute = ""
+    private var pendingVolumeUntil = 0L
+
+    private fun updateVolumeRoute(data: JSONObject) {
+        val destination = data.optString("remoteId")
+        val volume = (100 * data.optDouble("volume", 1.0)).toInt().coerceIn(0, 100)
+        if (destination != volumeRoute) {
+            volumeRoute = destination
+            pendingVolumeUntil = 0L
+            if (destination.isEmpty()) {
+                volumeProvider = null
+                session.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            } else {
+                val provider = object : VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE, 100, volume) {
+                    override fun onSetVolumeTo(value: Int) {
+                        if (volumeRoute != destination) return
+                        val adjusted = value.coerceIn(0, 100)
+                        setCurrentVolume(adjusted)
+                        pendingVolumeUntil = android.os.SystemClock.elapsedRealtime() + 2500
+                        Player.send("volume", adjusted / 100.0)
+                    }
+
+                    override fun onAdjustVolume(direction: Int) {
+                        if (direction == -1 || direction == 1) onSetVolumeTo(currentVolume + direction * 5)
+                    }
+                }
+                volumeProvider = provider
+                session.setPlaybackToRemote(provider)
+            }
+        }
+        val provider = volumeProvider ?: return
+        if (volume == provider.currentVolume || android.os.SystemClock.elapsedRealtime() >= pendingVolumeUntil) {
+            provider.setCurrentVolume(volume)
+            pendingVolumeUntil = 0L
+        }
+    }
     private var playbackLock: android.os.PowerManager.WakeLock? = null
 
     private fun keepPlayingInBackground(playing: Boolean) {
@@ -247,6 +294,7 @@ class MediaPlaybackService : MediaBrowserService() {
 
     fun refresh(notify: Boolean) {
         val data = Player.state
+        updateVolumeRoute(data)
         keepPlayingInBackground(data.optBoolean("playing"))
         if (data.optString("id").isEmpty()) {
             session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_NONE, 0, 0f).build())
@@ -260,10 +308,12 @@ class MediaPlaybackService : MediaBrowserService() {
                 PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                 PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_PLAY_FROM_MEDIA_ID)
             .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                data.optLong("position"), if (playing) 1f else 0f).build())
+                data.optLong("position"), if (playing) 1f else 0f, android.os.SystemClock.elapsedRealtime()).build())
         session.setMetadata(MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE,Player.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST,Player.artist)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
+                data.optString("outputName").takeIf { it.isNotEmpty() } ?: Player.artist)
             .putLong(MediaMetadata.METADATA_KEY_DURATION,data.optLong("duration"))
             .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,Player.art).build())
         if (!notify) return
@@ -273,6 +323,7 @@ class MediaPlaybackService : MediaBrowserService() {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this,channel) else Notification.Builder(this)
         val notification = builder.setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(Player.title).setContentText(Player.artist).setLargeIcon(Player.art)
+            .setSubText(data.optString("outputName").takeIf { it.isNotEmpty() })
             .setContentIntent(PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(playing).setOnlyAlertOnce(true)
             .addAction(android.R.drawable.ic_media_previous,"Anterior",control("previous"))
