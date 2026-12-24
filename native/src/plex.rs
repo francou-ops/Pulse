@@ -1,0 +1,331 @@
+use crate::audio::{PlaybackProvider, ProviderResult};
+use crate::models::{Album, Song, StreamingQuality};
+use reqwest::{Client, RequestBuilder};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct Plex {
+    url: String,
+    http: Client,
+    token: reqwest::header::HeaderValue,
+    account: String,
+    section: String,
+    downloads: Arc<crate::downloads::DownloadStore>,
+}
+
+impl Plex {
+    pub async fn connect(url: &str, user: &str, token: &str) -> Result<Self, String> {
+        let account = hex::encode(Sha256::digest(format!("plex\0{url}\0{user}")));
+        let scoped = crate::config::config_dir()?.join("accounts").join(&account);
+        let mut plex = Self {
+            url: url.to_owned(),
+            http: Client::builder()
+                .connect_timeout(Duration::from_secs(8))
+                .read_timeout(Duration::from_secs(20))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| e.to_string())?,
+            token: token
+                .parse::<reqwest::header::HeaderValue>()
+                .map_err(|_| "Token de Plex inválido")?,
+            account,
+            downloads: Arc::new(crate::downloads::DownloadStore::new(scoped)),
+            section: String::new(),
+        };
+        plex.token.set_sensitive(true);
+        let sections = plex.json("/library/sections").await?;
+        plex.section = items(&sections, "Directory")
+            .iter()
+            .find(|item| item["type"] == "artist")
+            .and_then(|item| item["key"].as_str())
+            .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(|| "Plex no tiene una biblioteca de música accesible".to_owned())?
+            .to_owned();
+        Ok(plex)
+    }
+
+    fn request(&self, path: &str) -> Result<RequestBuilder, String> {
+        if !path.starts_with('/') || path.starts_with("//") {
+            return Err("Ruta de Plex inválida".into());
+        }
+        Ok(self
+            .http
+            .get(format!("{}{path}", self.url))
+            .header("X-Plex-Token", self.token.clone())
+            .header("X-Plex-Product", "Pulse")
+            .header("X-Plex-Client-Identifier", &self.account)
+            .header("Accept", "application/json"))
+    }
+
+    async fn send(request: RequestBuilder) -> Result<reqwest::Response, String> {
+        let response = request
+            .send()
+            .await
+            .map_err(|_| "No se pudo conectar con Plex".to_owned())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Plex respondió HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        Ok(response)
+    }
+
+    async fn json(&self, path: &str) -> Result<Value, String> {
+        Self::send(self.request(path)?)
+            .await?
+            .json()
+            .await
+            .map_err(|_| "Respuesta JSON de Plex inválida".into())
+    }
+
+    pub async fn albums(&self, offset: usize, count: usize) -> Result<Vec<Album>, String> {
+        let path = format!("/library/sections/{}/all?type=9", self.section);
+        let response: Value = Self::send(self.request(&path)?.query(&[
+            ("X-Plex-Container-Start", offset),
+            ("X-Plex-Container-Size", count),
+        ]))
+        .await?
+        .json()
+        .await
+        .map_err(|_| "Respuesta de álbumes de Plex inválida")?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(|value| {
+                Some(Album {
+                    id: field(value, "ratingKey")?,
+                    name: field(value, "title")?,
+                    artist: field(value, "parentTitle").unwrap_or_default(),
+                    artist_id: field(value, "parentRatingKey"),
+                    cover_art: field(value, "thumb"),
+                    song_count: 0,
+                    duration: 0,
+                    year: number(value, "year"),
+                    genre: None,
+                    starred: rating(value),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn tracks(&self, album: &str) -> Result<Vec<Song>, String> {
+        let response = self
+            .json(&format!(
+                "/library/metadata/{}/children",
+                numeric_id(album)?
+            ))
+            .await?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(song)
+            .collect())
+    }
+
+    pub async fn search(&self, query: &str) -> Result<Vec<Song>, String> {
+        let path = format!("/library/sections/{}/all?type=10", self.section);
+        let response: Value = Self::send(
+            self.request(&path)?
+                .query(&[("title", query), ("X-Plex-Container-Size", "50")]),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|_| "Respuesta de búsqueda de Plex inválida")?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(song)
+            .collect())
+    }
+
+    pub async fn playlists(&self) -> Result<Vec<crate::models::Playlist>, String> {
+        let response = self.json("/playlists?playlistType=audio").await?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(|value| {
+                Some(crate::models::Playlist {
+                    id: field(value, "ratingKey")?,
+                    name: field(value, "title")?,
+                    comment: field(value, "summary"),
+                    song_count: number(value, "leafCount").unwrap_or(0),
+                    duration: number(value, "duration").unwrap_or(0) / 1000,
+                    cover_art: field(value, "composite"),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn playlist(&self, id: &str) -> Result<Vec<Song>, String> {
+        let response = self
+            .json(&format!("/playlists/{}/items", numeric_id(id)?))
+            .await?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(song)
+            .collect())
+    }
+
+    pub async fn favorites(&self) -> Result<Vec<Song>, String> {
+        let path = format!("/library/sections/{}/all?type=10", self.section);
+        let response: Value = Self::send(
+            self.request(&path)?
+                .query(&[("userRating>=", "10"), ("X-Plex-Container-Size", "200")]),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|_| "Respuesta de favoritos de Plex inválida")?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter(|value| rating(value))
+            .filter_map(song)
+            .collect())
+    }
+
+    pub async fn similar(&self, id: &str) -> Result<Vec<Song>, String> {
+        let response = self
+            .json(&format!(
+                "/library/metadata/{}/nearest?limit=30",
+                numeric_id(id)?
+            ))
+            .await?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(song)
+            .collect())
+    }
+
+    pub async fn rate_track(&self, id: &str, favorite: bool) -> Result<(), String> {
+        let request = self.request("/:/rate")?.query(&[
+            ("key", numeric_id(id)?),
+            ("identifier", "com.plexapp.plugins.library"),
+            ("rating", if favorite { "10" } else { "-1" }),
+        ]);
+        Self::send(request).await.map(|_| ())
+    }
+}
+
+impl PlaybackProvider for Plex {
+    fn account(&self) -> &str {
+        &self.account
+    }
+    fn downloads(&self) -> Option<Arc<crate::downloads::DownloadStore>> {
+        Some(self.downloads.clone())
+    }
+    fn open_audio<'a>(
+        &'a self,
+        id: &'a str,
+        _quality: &'a StreamingQuality,
+    ) -> ProviderResult<'a, reqwest::Response> {
+        Box::pin(async move {
+            let response = self
+                .json(&format!("/library/metadata/{}", numeric_id(id)?))
+                .await?;
+            let track = items(&response, "Metadata")
+                .first()
+                .ok_or("Pista de Plex no encontrada")?;
+            let key = track["Media"][0]["Part"][0]["key"]
+                .as_str()
+                .filter(|key| key.starts_with("/library/parts/"))
+                .ok_or("Plex no ofreció un archivo original")?;
+            Self::send(self.request(key)?).await
+        })
+    }
+    fn scrobble<'a>(&'a self, id: &'a str, submission: bool) -> ProviderResult<'a, ()> {
+        Box::pin(async move {
+            if !submission {
+                return Ok(());
+            }
+            Self::send(self.request("/:/scrobble")?.query(&[
+                ("key", numeric_id(id)?),
+                ("identifier", "com.plexapp.plugins.library"),
+            ]))
+            .await
+            .map(|_| ())
+        })
+    }
+    fn fetch_cover_art<'a>(
+        &'a self,
+        id: &'a str,
+        size: u32,
+    ) -> ProviderResult<'a, (Vec<u8>, String)> {
+        Box::pin(async move {
+            let size = size.to_string();
+            let response = Self::send(self.request("/photo/:/transcode")?.query(&[
+                ("url", id),
+                ("width", &size),
+                ("height", &size),
+            ]))
+            .await?;
+            let mime = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .filter(|mime| mime.starts_with("image/"))
+                .ok_or("Plex no devolvió una imagen")?
+                .to_owned();
+            Ok((
+                response
+                    .bytes()
+                    .await
+                    .map_err(|_| "Portada de Plex incompleta")?
+                    .to_vec(),
+                mime,
+            ))
+        })
+    }
+}
+
+fn numeric_id(id: &str) -> Result<&str, String> {
+    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(id)
+    } else {
+        Err("Identificador de Plex inválido".into())
+    }
+}
+
+fn items<'a>(response: &'a Value, key: &str) -> &'a [Value] {
+    response["MediaContainer"][key]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+fn field(value: &Value, key: &str) -> Option<String> {
+    value[key]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value[key].as_u64().map(|n| n.to_string()))
+}
+
+fn number(value: &Value, key: &str) -> Option<u32> {
+    value[key].as_u64().and_then(|n| n.try_into().ok())
+}
+
+fn rating(value: &Value) -> bool {
+    value["userRating"].as_f64().unwrap_or(0.0) >= 9.5
+}
+
+fn song(value: &Value) -> Option<Song> {
+    Some(Song {
+        id: field(value, "ratingKey")?,
+        title: field(value, "title")?,
+        artist: field(value, "grandparentTitle").unwrap_or_default(),
+        artist_id: field(value, "grandparentRatingKey"),
+        album: field(value, "parentTitle").unwrap_or_default(),
+        album_id: field(value, "parentRatingKey"),
+        cover_art: field(value, "thumb").or_else(|| field(value, "parentThumb")),
+        duration: number(value, "duration").unwrap_or(0) / 1000,
+        track: number(value, "index"),
+        disc_number: number(value, "parentIndex"),
+        year: number(value, "year"),
+        suffix: field(&value["Media"][0], "container"),
+        bit_rate: number(&value["Media"][0], "bitrate"),
+        sampling_rate: None,
+        bit_depth: None,
+        genre: None,
+        starred: rating(value),
+    })
+}

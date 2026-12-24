@@ -3,35 +3,132 @@ use crate::models::{PlaybackState, RepeatMode, Song, StreamingQuality};
 use crate::subsonic::SubsonicClient;
 use rand::Rng;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
-use std::io::Cursor;
-use std::sync::{Arc, Mutex};
+use std::fs::File;
+use std::future::Future;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::pin::Pin;
+use tokio::io::AsyncWriteExt;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-#[derive(Clone)]
-struct SharedBytes(Arc<Vec<u8>>);
+pub type ProviderResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
-impl AsRef<[u8]> for SharedBytes {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_slice()
+pub trait PlaybackProvider: Send + Sync {
+    fn account(&self) -> &str;
+    fn downloads(&self) -> Option<Arc<crate::downloads::DownloadStore>>;
+    fn open_audio<'a>(&'a self, id: &'a str, quality: &'a StreamingQuality) -> ProviderResult<'a, reqwest::Response>;
+    fn scrobble<'a>(&'a self, id: &'a str, submission: bool) -> ProviderResult<'a, ()>;
+    fn fetch_cover_art<'a>(&'a self, id: &'a str, size: u32) -> ProviderResult<'a, (Vec<u8>, String)>;
+}
+
+impl PlaybackProvider for SubsonicClient {
+    fn account(&self) -> &str { &self.account }
+    fn downloads(&self) -> Option<Arc<crate::downloads::DownloadStore>> { Some(self.downloads.clone()) }
+    fn open_audio<'a>(&'a self, id: &'a str, quality: &'a StreamingQuality) -> ProviderResult<'a, reqwest::Response> {
+        Box::pin(self.open_audio(id, quality))
+    }
+    fn scrobble<'a>(&'a self, id: &'a str, submission: bool) -> ProviderResult<'a, ()> {
+        Box::pin(self.scrobble(id, submission))
+    }
+    fn fetch_cover_art<'a>(&'a self, id: &'a str, size: u32) -> ProviderResult<'a, (Vec<u8>, String)> {
+        Box::pin(self.fetch_cover_art(id, size))
+    }
+}
+
+#[derive(Clone)]
+struct AudioFile {
+    file: Arc<File>,
+    transfer: Option<Arc<Transfer>>,
+}
+
+struct Transfer {
+    length: Option<u64>,
+    state: Mutex<TransferState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct TransferState {
+    available: u64,
+    result: Option<Result<(), String>>,
+}
+
+impl Transfer {
+    fn wait_for(&self, offset: u64) -> io::Result<u64> {
+        let state = self.state.lock().map_err(|error| io::Error::other(error.to_string()))?;
+        let state = self.changed.wait_while(state, |state|
+            state.available <= offset && state.result.is_none()).map_err(|error| io::Error::other(error.to_string()))?;
+        if state.available <= offset {
+            if let Some(Err(error)) = &state.result {
+                return Err(io::Error::other(error.clone()));
+            }
+        }
+        Ok(state.available)
+    }
+}
+
+struct AudioReader {
+    file: AudioFile,
+    offset: u64,
+}
+
+impl Read for AudioReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() { return Ok(0); }
+        let length = if let Some(transfer) = &self.file.transfer {
+            let available = transfer.wait_for(self.offset)?;
+            buffer.len().min(available.saturating_sub(self.offset) as usize)
+        } else { buffer.len() };
+        #[cfg(unix)]
+        let count = std::os::unix::fs::FileExt::read_at(&*self.file.file, &mut buffer[..length], self.offset)?;
+        #[cfg(windows)]
+        let count = std::os::windows::fs::FileExt::seek_read(&*self.file.file, &mut buffer[..length], self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for AudioReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.offset = match position {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+            SeekFrom::End(delta) => {
+                let length = match &self.file.transfer {
+                    Some(transfer) => match transfer.length {
+                        Some(length) => length,
+                        None => transfer.wait_for(u64::MAX)?,
+                    },
+                    None => self.file.file.metadata()?.len(),
+                };
+                length.checked_add_signed(delta)
+            },
+        }.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid audio offset"))?;
+        Ok(self.offset)
+    }
+}
+
+impl AudioFile {
+    fn decoder(&self) -> Result<Decoder<BufReader<AudioReader>>, rodio::decoder::DecoderError> {
+        Decoder::new(BufReader::with_capacity(32 * 1024, AudioReader { file: self.clone(), offset: 0 }))
     }
 }
 
 struct AudioData {
-    bytes: Arc<Vec<u8>>,
+    bytes: AudioFile,
     label: String,
 }
 
 pub enum AudioCommand {
     CoverReady(u64, String),
     PreferOffline(bool),
-    SetClient(Option<SubsonicClient>),
+    SetClient(Option<Arc<dyn PlaybackProvider>>),
     SetQuality(StreamingQuality),
     ReloadCurrentWithQuality(StreamingQuality),
     SetScrobbleEnabled(bool),
-    PlayQueue { songs: Vec<Song>, start_index: usize, position: Option<f64>, original: bool, paused: bool },
+    PlayQueue { songs: Vec<Song>, start_index: usize, position: Option<f64>, original: bool, paused: bool, offline_only: bool },
     PlayQueueIndex(usize),
     Enqueue(Song),
     EnqueueMany(Vec<Song>),
@@ -58,7 +155,11 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(app: AppHandle, prefer: bool, initial_volume: f32, initial_quality: StreamingQuality) -> Self {
+    pub fn new(
+        artwork_cache: Arc<crate::cache::DiskCache>,
+        emit_state: impl Fn(&PlaybackState) + Send + 'static,
+        prefer: bool, initial_volume: f32, initial_quality: StreamingQuality,
+    ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<AudioCommand>();
         let initial_state = PlaybackState {
             volume: initial_volume.clamp(0.0, 1.0),
@@ -96,13 +197,14 @@ impl AudioEngine {
                 let mut stream_pair: Option<(OutputStream, OutputStreamHandle)> = None;
                 let mut sink: Option<Sink> = None;
 
-                let mut client: Option<SubsonicClient> = None;
+                let mut client: Option<Arc<dyn PlaybackProvider>> = None;
                 let mut quality = initial_quality;
                 let prefer_offline = std::cell::Cell::new(prefer);
                 let force_server = std::cell::Cell::new(false);
+                let offline_only = std::cell::Cell::new(false);
                 let mut scrobble_enabled = true;
 
-                let mut current_bytes: Option<(String, Arc<Vec<u8>>)> = None;
+                let mut current_bytes: Option<(String, AudioFile)> = None;
                 let mut prefetched: Option<(String, AudioData)> = None;
                 let mut pending_prefetch: Option<tokio::sync::oneshot::Receiver<Result<(String, AudioData), String>>> = None;
 
@@ -140,10 +242,6 @@ impl AudioEngine {
                         Ok(())
                     };
 
-                let emit_state = |app: &AppHandle, st: &PlaybackState| {
-                    let _ = app.emit("pulse://playback", st);
-                };
-
                 let current_position = |st: &PlaybackState,
                                         offset: f64,
                                         play_instant: Option<Instant>|
@@ -165,21 +263,21 @@ impl AudioEngine {
 
                 let start_loading_current =
                     |st: &mut PlaybackState,
-                     client: &Option<SubsonicClient>,
+                     client: &Option<Arc<dyn PlaybackProvider>>,
                      quality: &StreamingQuality,
                      load_generation: &mut u64,
                      fetch_tx: &mpsc::UnboundedSender<(u64, String, Result<AudioData, String>)>,
                      prefetched: &mut Option<(String, AudioData)>,
                      sink: &mut Option<Sink>,
                      stream_pair: &mut Option<(OutputStream, OutputStreamHandle)>,
-                     current_bytes: &mut Option<(String, Arc<Vec<u8>>)>,
+                     current_bytes: &mut Option<(String, AudioFile)>,
                      track_start_offset: &mut f64,
                      track_play_instant: &mut Option<Instant>,
                      scrobbled_current: &mut bool,
                      media: &mut OsMediaController,
                      scrobble_enabled: bool,
-                     app: &AppHandle,
                      rt: &tokio::runtime::Runtime| {
+                        let quality = if force_server.get() { &StreamingQuality::Original } else { quality };
                         let Some(song) = st.queue.get(st.queue_index).cloned() else {
                             st.current_song = None;
                             st.is_playing = false;
@@ -189,7 +287,7 @@ impl AudioEngine {
                             *track_start_offset = 0.0;
                             *track_play_instant = None;
                             media.update_metadata(None, None);
-                            emit_state(app, st);
+                            emit_state(st);
                             return;
                         };
 
@@ -204,16 +302,15 @@ impl AudioEngine {
                         *track_play_instant = None;
                         *scrobbled_current = false;
                         media.update_metadata(Some(&song), None);
-                        #[cfg(desktop)]
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if let (Some(c),Some(cid)) = (client.clone(),song.cover_art.clone()) {
-                            use tauri::Manager;
-                            let cache = app.state::<crate::AppState>().cache.clone();
+                            let cache = artwork_cache.clone();
                             let ready = tx_cover.clone();
                             rt.spawn(async move {
-                                let key = format!("{}_{cid}_320",c.account);
+                                let key = format!("{}_{cid}_320",c.account());
                                 if cache.cover_url(&key).is_none() {
                                     if let Ok((bytes,mime)) = c.fetch_cover_art(&cid,320).await {
-                                        cache.put_cover(&key,&bytes,&mime);
+                                        cache.store_cover_file(&key, &bytes, &mime);
                                     }
                                 }
                                 if let Some(url) = cache.cover_url(&key) {
@@ -232,13 +329,13 @@ impl AudioEngine {
                             if pid == &song.id {
                                 if ensure_sink(stream_pair, sink, st.volume).is_ok() {
                                     if let Some(s) = sink.as_ref() {
-                                        if let Ok(decoder) = Decoder::new(Cursor::new(SharedBytes(Arc::clone(bytes)))) {
+                                        if let Ok(decoder) = bytes.decoder() {
                                             if let Some(dur) = decoder.total_duration() {
                                                 st.duration_secs = dur.as_secs_f64();
                                             }
                                             s.append(decoder);
                                             s.play();
-                                            *current_bytes = Some((song.id.clone(), Arc::clone(bytes)));
+                                            *current_bytes = Some((song.id.clone(), bytes.clone()));
                                             st.quality_label = label;
                                             st.is_loading = false;
                                             st.is_playing = true;
@@ -252,7 +349,7 @@ impl AudioEngine {
                                                     });
                                                 }
                                             }
-                                            emit_state(app, st);
+                                            emit_state(st);
                                             return;
                                         }
                                     }
@@ -263,29 +360,30 @@ impl AudioEngine {
                         let Some(c) = client.clone() else {
                             st.is_loading = false;
                             st.is_playing = false;
-                            st.error = Some("No hay conexión con Navidrome".to_string());
-                            emit_state(app, st);
+                            st.error = Some("No hay conexión con el servidor".to_string());
+                            emit_state(st);
                             return;
                         };
 
                         st.quality_label = quality.display_label().to_string();
                         st.is_loading = true;
                         st.is_playing = false;
-                        emit_state(app, st);
+                        emit_state(st);
 
                         let tx_res = fetch_tx.clone();
                         let song_id = song.id.clone();
                         let q = quality.clone();
-                        let local = (!force_server.get() && prefer_offline.get()).then(|| c.downloads.clone());
+                        let strict = offline_only.get();
+                        let local = (!force_server.get() && (prefer_offline.get() || strict)).then(|| c.downloads()).flatten();
                         rt.spawn(async move {
-                            let res = load_audio(local, c, &song_id, &q).await;
+                            let res = load_audio(local, c, &song_id, &q, strict).await;
                             let _ = tx_res.send((gen, song_id, res));
                         });
                     };
 
                 let spawn_prefetch =
                     |st: &PlaybackState,
-                     client: &Option<SubsonicClient>,
+                     client: &Option<Arc<dyn PlaybackProvider>>,
                      quality: &StreamingQuality,
                      pending_prefetch: &mut Option<
                         tokio::sync::oneshot::Receiver<Result<(String, AudioData), String>>,
@@ -301,12 +399,13 @@ impl AudioEngine {
                             return;
                         };
                         let sid = next_song.id.clone();
-                        let q = quality.clone();
+                        let q = if force_server.get() { StreamingQuality::Original } else { quality.clone() };
                         let (otx, orx) = tokio::sync::oneshot::channel();
                         *pending_prefetch = Some(orx);
-                        let local = prefer_offline.get().then(|| c.downloads.clone());
+                        let strict = offline_only.get();
+                        let local = (!force_server.get() && (prefer_offline.get() || strict)).then(|| c.downloads()).flatten();
                         rt.spawn(async move {
-                            let res = load_audio(local, c, &sid, &q).await.map(|b| (sid, b));
+                            let res = load_audio(local, c, &sid, &q, strict).await.map(|b| (sid, b));
                             let _ = otx.send(res);
                         });
                     };
@@ -332,15 +431,18 @@ impl AudioEngine {
                                         client = c;
                                     }
                                     AudioCommand::SetQuality(q) => {
+                                        force_server.set(false);
                                         quality = q;
                                         prefetched = None;
                                         pending_prefetch = None;
                                         if st.current_song.is_none() {
                                             st.quality_label = quality.display_label().to_string();
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::ReloadCurrentWithQuality(q) => {
+                                        force_server.set(false);
+                                        offline_only.set(false);
                                         quality = q.clone();
                                         prefetched = None;
                                         pending_prefetch = None;
@@ -351,23 +453,23 @@ impl AudioEngine {
                                             let was_playing = st.is_playing || (st.is_loading && current_bytes.is_none());
                                             pending_quality_swap = Some((gen, pos, was_playing));
                                             st.is_loading = true;
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
 
                                             let tx_res = fetch_tx.clone();
                                             let sid = song.id.clone();
                                             rt.spawn(async move {
-                                                let res = load_audio(None,c,&sid,&q).await;
+                                                let res = load_audio(None,c,&sid,&q,false).await;
                                                 let _ = tx_res.send((gen, sid, res));
                                             });
                                         } else {
                                             st.quality_label = quality.display_label().to_string();
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::SetScrobbleEnabled(enabled) => {
                                         scrobble_enabled = enabled;
                                     }
-                                    AudioCommand::PlayQueue { songs, start_index, position, original, paused } => {
+                                    AudioCommand::PlayQueue { songs, start_index, position, original, paused, offline_only: strict } => {
                                         if songs.is_empty() {
                                             continue;
                                         }
@@ -375,16 +477,16 @@ impl AudioEngine {
                                         st.queue_index = start_index.min(st.queue.len() - 1);
                                         prefetched = None;
                                         pending_prefetch = None;
-                                        force_server.set(original);
+                                        offline_only.set(strict);
+                                        force_server.set(original && !strict);
                                         let requested = if original { &StreamingQuality::Original } else { &quality };
                                         start_loading_current(
                                             &mut st, &client, requested, &mut load_generation,
                                             &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                             &mut current_bytes, &mut track_start_offset,
                                             &mut track_play_instant, &mut scrobbled_current,
-                                            &mut media, scrobble_enabled, &app, &rt,
+                                            &mut media, scrobble_enabled, &rt,
                                         );
-                                        force_server.set(false);
                                         pending_quality_swap = position.filter(|v| v.is_finite() && *v >= 0.0)
                                             .or_else(|| paused.then_some(0.0))
                                             .map(|v| (load_generation, v, !paused));
@@ -399,18 +501,18 @@ impl AudioEngine {
                                                 &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                                 &mut current_bytes, &mut track_start_offset,
                                                 &mut track_play_instant, &mut scrobbled_current,
-                                                &mut media, scrobble_enabled, &app, &rt,
+                                                &mut media, scrobble_enabled, &rt,
                                             );
                                         }
                                     }
                                     AudioCommand::Enqueue(song) => {
                                         st.queue.push(song);
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                     AudioCommand::EnqueueMany(songs) => {
                                         if !songs.is_empty() {
                                             st.queue.extend(songs);
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::PlayNextMany(songs) => {
@@ -425,7 +527,7 @@ impl AudioEngine {
                                                     &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                                     &mut current_bytes, &mut track_start_offset,
                                                     &mut track_play_instant, &mut scrobbled_current,
-                                                    &mut media, scrobble_enabled, &app, &rt,
+                                                    &mut media, scrobble_enabled, &rt,
                                                 );
                                             } else {
                                                 let insert_at = (st.queue_index + 1).min(st.queue.len());
@@ -434,7 +536,7 @@ impl AudioEngine {
                                                 }
                                                 prefetched = None;
                                                 pending_prefetch = None;
-                                                emit_state(&app, &st);
+                                                emit_state(&st);
                                             }
                                         }
                                     }
@@ -448,7 +550,7 @@ impl AudioEngine {
                                             st.is_playing = false;
                                             st.position_secs = track_start_offset;
                                             media.update_playback(false, st.position_secs);
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         } else if st.current_song.is_some() {
                                             if let Some(s) = sink.as_ref() {
                                                 s.play();
@@ -464,14 +566,14 @@ impl AudioEngine {
                                                         });
                                                     }
                                                 }
-                                                emit_state(&app, &st);
+                                                emit_state(&st);
                                             } else if !st.queue.is_empty() {
                                                 start_loading_current(
                                                     &mut st, &client, &quality, &mut load_generation,
                                                     &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                                     &mut current_bytes, &mut track_start_offset,
                                                     &mut track_play_instant, &mut scrobbled_current,
-                                                    &mut media, scrobble_enabled, &app, &rt,
+                                                    &mut media, scrobble_enabled, &rt,
                                                 );
                                             }
                                         }
@@ -486,7 +588,7 @@ impl AudioEngine {
                                             st.is_playing = false;
                                             st.position_secs = track_start_offset;
                                             media.update_playback(false, st.position_secs);
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::Resume => {
@@ -505,7 +607,7 @@ impl AudioEngine {
                                                         });
                                                     }
                                                 }
-                                                emit_state(&app, &st);
+                                                emit_state(&st);
                                             }
                                         }
                                     }
@@ -517,7 +619,7 @@ impl AudioEngine {
                                                 &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                                 &mut current_bytes, &mut track_start_offset,
                                                 &mut track_play_instant, &mut scrobbled_current,
-                                                &mut media, scrobble_enabled, &app, &rt,
+                                                &mut media, scrobble_enabled, &rt,
                                             );
                                         } else {
                                             if let Some(s) = sink.as_ref() { s.stop(); }
@@ -527,7 +629,7 @@ impl AudioEngine {
                                             track_start_offset = 0.0;
                                             st.position_secs = 0.0;
                                             media.update_playback(false, 0.0);
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::Prev => {
@@ -540,7 +642,7 @@ impl AudioEngine {
                                                     *(&mut sink) = None;
                                                     if ensure_sink(&mut stream_pair, &mut sink, st.volume).is_ok() {
                                                         if let Some(s) = sink.as_ref() {
-                                                            if let Ok(decoder) = Decoder::new(Cursor::new(SharedBytes(Arc::clone(bytes)))) {
+                                                            if let Ok(decoder) = bytes.decoder() {
                                                                 s.append(decoder);
                                                                 if st.is_playing {
                                                                     s.play();
@@ -552,7 +654,7 @@ impl AudioEngine {
                                                                 track_start_offset = 0.0;
                                                                 st.position_secs = 0.0;
                                                                 media.update_playback(st.is_playing, 0.0);
-                                                                emit_state(&app, &st);
+                                                                emit_state(&st);
                                                             }
                                                         }
                                                     }
@@ -567,7 +669,7 @@ impl AudioEngine {
                                                 &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                                 &mut current_bytes, &mut track_start_offset,
                                                 &mut track_play_instant, &mut scrobbled_current,
-                                                &mut media, scrobble_enabled, &app, &rt,
+                                                &mut media, scrobble_enabled, &rt,
                                             );
                                         }
                                     }
@@ -594,7 +696,7 @@ impl AudioEngine {
                                             }
                                             st.position_secs = clamped;
                                             media.update_playback(st.is_playing, clamped);
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         } else if let Some((_, ref bytes)) = current_bytes {
                                             // 2) Recreate decoder and seek with fallback to skip_duration
                                             let was_playing = st.is_playing;
@@ -604,7 +706,7 @@ impl AudioEngine {
                                             *(&mut sink) = None;
                                             if ensure_sink(&mut stream_pair, &mut sink, st.volume).is_ok() {
                                                 if let Some(s) = sink.as_ref() {
-                                                    if let Ok(mut decoder) = Decoder::new(Cursor::new(SharedBytes(Arc::clone(bytes)))) {
+                                                    if let Ok(mut decoder) = bytes.decoder() {
                                                         if decoder.try_seek(target_dur).is_ok() {
                                                             s.append(decoder);
                                                         } else {
@@ -620,7 +722,7 @@ impl AudioEngine {
                                                         track_start_offset = clamped;
                                                         st.position_secs = clamped;
                                                         media.update_playback(was_playing, clamped);
-                                                        emit_state(&app, &st);
+                                                        emit_state(&st);
                                                     }
                                                 }
                                             }
@@ -632,17 +734,17 @@ impl AudioEngine {
                                         if let Some(s) = sink.as_ref() {
                                             s.set_volume(v);
                                         }
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                     AudioCommand::SetShuffle(s) => {
                                         st.shuffle = s;
                                         prefetched = None;
                                         pending_prefetch = None;
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                     AudioCommand::SetRepeat(r) => {
                                         st.repeat = r;
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                     AudioCommand::RemoveFromQueue(idx) => {
                                         if idx < st.queue.len() && idx != st.queue_index {
@@ -650,7 +752,7 @@ impl AudioEngine {
                                             if idx < st.queue_index {
                                                 st.queue_index = st.queue_index.saturating_sub(1);
                                             }
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::MoveQueueItem { from, to } => {
@@ -664,7 +766,7 @@ impl AudioEngine {
                                             } else if from > st.queue_index && to <= st.queue_index {
                                                 st.queue_index += 1;
                                             }
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                         }
                                     }
                                     AudioCommand::ClearQueue => {
@@ -685,7 +787,7 @@ impl AudioEngine {
                                         track_play_instant = None;
                                         track_start_offset = 0.0;
                                         media.update_metadata(None, None);
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                     AudioCommand::UpdateSongStarred { song_id, starred } => {
                                         if let Some(ref mut cur) = st.current_song {
@@ -698,7 +800,7 @@ impl AudioEngine {
                                                 item.starred = starred;
                                             }
                                         }
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                 }
                             }
@@ -725,11 +827,11 @@ impl AudioEngine {
                                             st.is_loading = false;
                                             st.is_playing = false;
                                             st.error = Some(e);
-                                            emit_state(&app, &st);
+                                            emit_state(&st);
                                             continue;
                                         }
                                         if let Some(s) = sink.as_ref() {
-                                            match Decoder::new(Cursor::new(SharedBytes(Arc::clone(&bytes)))) {
+                                            match bytes.decoder() {
                                                 Ok(mut decoder) => {
                                                     if let Some(dur) = decoder.total_duration() {
                                                         st.duration_secs = dur.as_secs_f64();
@@ -801,7 +903,7 @@ impl AudioEngine {
                                         st.error = Some(e);
                                     }
                                 }
-                                emit_state(&app, &st);
+                                emit_state(&st);
                             }
                             _ = tick.tick() => {
                                 // Collect finished prefetch if ready
@@ -855,7 +957,7 @@ impl AudioEngine {
                                             &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
                                             &mut current_bytes, &mut track_start_offset,
                                             &mut track_play_instant, &mut scrobbled_current,
-                                            &mut media, scrobble_enabled, &app, &rt,
+                                            &mut media, scrobble_enabled, &rt,
                                         );
                                         spawn_prefetch(&st, &client, &quality, &mut pending_prefetch, &rt);
                                     } else {
@@ -863,14 +965,14 @@ impl AudioEngine {
                                         st.position_secs = st.duration_secs;
                                         track_play_instant = None;
                                         media.update_playback(false, st.position_secs);
-                                        emit_state(&app, &st);
+                                        emit_state(&st);
                                     }
                                     continue;
                                 }
 
                                 // Throttled UI updates (~4 Hz) keep CPU & IPC overhead minimal
                                 if last_emit.elapsed() >= Duration::from_millis(240) {
-                                    emit_state(&app, &st);
+                                    emit_state(&st);
                                     last_emit = Instant::now();
                                 }
                                 if last_media_push.elapsed() >= Duration::from_secs(2) {
@@ -889,6 +991,10 @@ impl AudioEngine {
 
     pub fn send(&self, cmd: AudioCommand) {
         let _ = self.tx.send(cmd);
+    }
+
+    pub fn inspect<R>(&self, inspect: impl FnOnce(&PlaybackState) -> R) -> Option<R> {
+        self.state.lock().ok().map(|state| inspect(&state))
     }
 
     pub fn snapshot(&self) -> PlaybackState {
@@ -922,22 +1028,96 @@ fn next_queue_index(st: &PlaybackState, manual: bool) -> Option<usize> {
 
 async fn load_audio(
     local: Option<Arc<crate::downloads::DownloadStore>>,
-    client: SubsonicClient,
+    client: Arc<dyn PlaybackProvider>,
     id: &str,
     quality: &StreamingQuality,
+    offline_only: bool,
 ) -> Result<AudioData, String> {
     if let Some(store) = local {
         let key = id.to_owned();
         let read = tokio::task::spawn_blocking(move || {
-            let (bytes, track) = store.read_bytes(&key)?;
-            let bytes = Arc::new(bytes);
-            Decoder::new(Cursor::new(SharedBytes(bytes.clone()))).ok()?;
+            let (file, track) = store.open_track(&key)?;
+            let bytes = AudioFile { file: Arc::new(file), transfer: None };
+            bytes.decoder().ok()?;
             Some(AudioData { bytes, label: track.quality_label })
         });
-        if let Ok(Some(data)) = read.await {
-            return Ok(data);
-        }
+        if let Ok(Some(data)) = read.await { return Ok(data); }
     }
-    let bytes = client.fetch_audio_bytes(id, quality).await?;
-    Ok(AudioData { bytes: Arc::new(bytes), label: quality.display_label().to_string() })
+    if offline_only {
+        return Err("La copia descargada no está disponible o está dañada".to_owned());
+    }
+    let id = id.to_owned();
+    let quality = quality.clone();
+    static TRANSFERS: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let runtime = TRANSFERS.get_or_init(|| tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1).thread_name("pulse-transfer").enable_all().build()
+        .expect("No se pudo iniciar el hilo de transferencias"));
+    let (ready, receive) = tokio::sync::oneshot::channel();
+    runtime.spawn(transfer_audio(client, id, quality, ready));
+    receive.await.map_err(|_| "La transferencia terminó antes de abrir el audio".to_owned())?
+}
+
+async fn transfer_audio(
+    client: Arc<dyn PlaybackProvider>,
+    id: String,
+    quality: StreamingQuality,
+    ready: tokio::sync::oneshot::Sender<Result<AudioData, String>>,
+) {
+    let mut ready = Some(ready);
+    let result = async {
+        let mut response = client.open_audio(&id, &quality).await?;
+        let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
+        let reader = Arc::new(file.try_clone().await.map_err(|e| e.to_string())?.into_std().await);
+        let length = response.content_length();
+        // Some formats use tables at the end. Enable progressive reading only for FLAC.
+        let progressive = quality == StreamingQuality::Original
+            && response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+                .is_some_and(|mime| matches!(mime.split(';').next(), Some("audio/flac" | "audio/x-flac")));
+        let progress = Arc::new(Transfer { length, state: Mutex::new(TransferState::default()), changed: Condvar::new() });
+        let transfer = async {
+            let mut received = 0;
+            loop {
+                if ready.is_none() && Arc::strong_count(&progress) == 1 { return Ok(()); }
+                let chunk = tokio::time::timeout(Duration::from_secs(20), response.chunk()).await
+                    .map_err(|_| "El servidor dejó de enviar audio".to_owned())?
+                    .map_err(|e| e.to_string())?;
+                let Some(chunk) = chunk else { break; };
+                file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+                received += chunk.len() as u64;
+                if progressive {
+                    file.flush().await.map_err(|e| e.to_string())?;
+                    progress.state.lock().map_err(|e| e.to_string())?.available = received;
+                    progress.changed.notify_all();
+                }
+                if progressive && received >= 512 * 1024 {
+                    if let Some(sender) = ready.take() {
+                        if sender.send(Ok(AudioData {
+                            bytes: AudioFile { file: reader.clone(), transfer: Some(progress.clone()) },
+                            label: quality.display_label().to_owned(),
+                        })).is_err() { return Ok(()); }
+                    }
+                }
+            }
+            if received == 0 { return Err("El servidor envió una pista vacía".to_owned()); }
+            if length.is_some_and(|length| received != length) {
+                return Err("El servidor envió una pista incompleta".to_owned());
+            }
+            file.flush().await.map_err(|e| e.to_string())?;
+            if let Some(sender) = ready.take() {
+                let _ = sender.send(Ok(AudioData {
+                    bytes: AudioFile { file: reader, transfer: None },
+                    label: quality.display_label().to_owned(),
+                }));
+            }
+            Ok(())
+        }.await;
+        if let Ok(mut state) = progress.state.lock() {
+            state.result = Some(transfer.clone());
+            progress.changed.notify_all();
+        }
+        transfer
+    }.await;
+    if let (Err(error), Some(sender)) = (result, ready) {
+        let _ = sender.send(Err(error));
+    }
 }

@@ -1,0 +1,49 @@
+name: Pulse Slint desktop
+
+on:
+  pull_request:
+    paths:
+      - "native/**"
+      - "src-tauri/src/**"
+      - ".github/workflows/native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev pkg-config
+      - name: Build optimized binary
+        run: cargo build --manifest-path native/Cargo.toml --locked --release
+      - name: Check native binary linkage
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ldd native/target/release/pulse-native > linkage.txt
+          else
+            otool -L native/target/release/pulse-native > linkage.txt
+          fi
+          cat linkage.txt
+          if grep -Ei 'webkit|javascriptcore|webview' linkage.txt; then
+            echo 'Unexpected browser runtime in native binary'
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-native-${{ matrix.os }}
+          path: |
+            native/target/release/pulse-native
+            linkage.txt

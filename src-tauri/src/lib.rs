@@ -82,7 +82,7 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
     let client = SubsonicClient::new(server_url.clone(), username.clone(), password)?;
     match client.session_ping().await {
         Ok(ver) => {
-            state.audio.send(AudioCommand::SetClient(Some(client.clone())));
+            state.audio.send(AudioCommand::SetClient(Some(Arc::new(client.clone()))));
             state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality.clone()));
             state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
             if let Ok(mut guard) = state.client.lock() {
@@ -99,7 +99,7 @@ async fn restore_session(state: State<'_, AppState>) -> Result<ConnectionStatus,
         Err((true,_)) if !client.downloads.list().is_empty() => {
             state.audio.send(AudioCommand::PreferOffline(true));
             state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
-            state.audio.send(AudioCommand::SetClient(Some(client.clone())));
+            state.audio.send(AudioCommand::SetClient(Some(Arc::new(client.clone()))));
             *state.client.lock().map_err(|_| "Sesión bloqueada")? = Some(client);
             Ok(ConnectionStatus { connected: true, server_url: Some(server_url), username: Some(username),
                 server_version: None, error: Some("Modo sin conexión".into()) })
@@ -149,7 +149,7 @@ async fn connect_server(
         *guard = Some(client.clone());
     }
     state.audio.send(AudioCommand::PreferOffline(cfg.prefer_offline));
-    state.audio.send(AudioCommand::SetClient(Some(client)));
+    state.audio.send(AudioCommand::SetClient(Some(Arc::new(client))));
     state.audio.send(AudioCommand::SetQuality(cfg.streaming_quality));
     state.audio.send(AudioCommand::SetScrobbleEnabled(cfg.scrobble_enabled));
 
@@ -398,7 +398,7 @@ fn set_playing(playing: bool, state: State<'_, AppState>) {
 fn play_queue(paused: Option<bool>, position: Option<f64>, original: Option<bool>, songs: Vec<Song>, start_index: usize, state: State<'_, AppState>) {
     state
         .audio
-        .send(AudioCommand::PlayQueue { songs, start_index, position, original: original.unwrap_or(false), paused: paused.unwrap_or(false) });
+        .send(AudioCommand::PlayQueue { songs, start_index, position, original: original.unwrap_or(false), paused: paused.unwrap_or(false), offline_only: false });
 }
 
 #[tauri::command]
@@ -702,8 +702,10 @@ pub fn run() {
                 .unwrap_or_else(|_| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.pulse.music"));
             let cache = Arc::new(DiskCache::with_base_dir(cache_dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?);
             let music_req = MusicReqClient::new().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            let handle = app.handle().clone();
             let audio = AudioEngine::new(
-                app.handle().clone(),
+                cache.clone(),
+                move |playback| { let _ = handle.emit("pulse://playback", playback); },
                 cfg.prefer_offline,
                 cfg.volume,
                 cfg.streaming_quality.clone(),

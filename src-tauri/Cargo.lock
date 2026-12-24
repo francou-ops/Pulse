@@ -3447,6 +3447,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "tempfile",
  "tiny_http",
  "tokio",
 ]

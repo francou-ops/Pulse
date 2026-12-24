@@ -433,8 +433,7 @@ impl SubsonicClient {
         self.fetch_with_progress(song_id, quality, |_,_| {}).await
     }
 
-    pub async fn fetch_with_progress(&self, song_id: &str, quality: &StreamingQuality,
-        progress: impl Fn(usize, Option<u64>)) -> Result<Vec<u8>, String> {
+    pub async fn open_audio(&self, song_id: &str, quality: &StreamingQuality) -> Result<reqwest::Response, String> {
         let url = format!("{}/rest/stream.view", self.auth.server_url);
         let mut params = self.auth_params();
         params.push(("id".to_string(), song_id.to_string()));
@@ -450,7 +449,7 @@ impl SubsonicClient {
             .build()
             .map_err(|e| format!("Error creando cliente de streaming: {e}"))?;
 
-        let mut resp = stream_client
+        let resp = stream_client
             .get(&url)
             .query(&params)
             .send()
@@ -461,6 +460,12 @@ impl SubsonicClient {
             return Err(format!("Error al streamear audio (HTTP {})", resp.status()));
         }
 
+        Ok(resp)
+    }
+
+    pub async fn fetch_with_progress(&self, song_id: &str, quality: &StreamingQuality,
+        progress: impl Fn(usize, Option<u64>)) -> Result<Vec<u8>, String> {
+        let mut resp = self.open_audio(song_id, quality).await?;
         let total = resp.content_length();
         let mut bytes = Vec::new();
         let mut last = std::time::Instant::now();

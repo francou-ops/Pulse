@@ -67,7 +67,7 @@ impl DiskCache {
         })
     }
 
-    pub fn put_cover(&self, key: &str, bytes: &[u8], mime: &str) -> CoverArtPayload {
+    pub fn store_cover_file(&self, key: &str, bytes: &[u8], mime: &str) -> String {
         let accent_rgb = extract_dominant_accent(bytes).unwrap_or_else(|| DEFAULT_ACCENT_RGB.to_string());
         let hash = Self::key_hash(key);
         let img_path = self.covers_dir.join(format!("{hash}.bin"));
@@ -75,6 +75,11 @@ impl DiskCache {
         let _ = fs::write(&img_path, bytes);
         let _ = fs::write(&meta_path, format!("{mime}\n{accent_rgb}"));
         self.evict_covers_if_needed();
+        accent_rgb
+    }
+
+    pub fn put_cover(&self, key: &str, bytes: &[u8], mime: &str) -> CoverArtPayload {
+        let accent_rgb = self.store_cover_file(key, bytes, mime);
         CoverArtPayload {
             data_url: format!("data:{mime};base64,{}", BASE64.encode(bytes)),
             accent_rgb,

@@ -216,6 +216,7 @@ async fn apply_command(
             position: Some(value.unwrap_or_default().max(0.0)),
             original: false,
             paused,
+                offline_only: false,
         });
         return; // The heartbeat reports actual playback after decoding.
     }

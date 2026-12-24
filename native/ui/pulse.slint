@@ -1,0 +1,187 @@
+import { Button, CheckBox, LineEdit, ListView } from "std-widgets.slint";
+
+export struct LibraryRow { title: string, subtitle: string }
+
+component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback activate();
+    height: 36px;
+    border-radius: 10px;
+    background: selected ? #262535 : hit.has-hover ? #1d1d29 : transparent;
+    animate background { duration: 150ms; }
+    Text {
+        x: 12px;
+        vertical-alignment: center;
+        height: parent.height;
+        text: root.label;
+        color: #eeeaf8;
+        font-size: 13px;
+    }
+    hit := TouchArea { clicked => { root.activate(); } }
+}
+
+export component PulseWindow inherits Window {
+    title: "Pulse";
+    preferred-width: 1180px;
+    preferred-height: 780px;
+    min-width: 800px;
+    min-height: 560px;
+    background: #0b0b0f;
+    in property <bool> connected;
+    in property <bool> busy;
+    in-out property <string> screen-title: "Álbumes";
+    in property <string> status;
+    in property <[LibraryRow]> entries;
+    in property <bool> can-load-more;
+    in property <string> now-title: "Nada reproduciéndose";
+    in property <string> now-artist;
+    in property <image> artwork;
+    in property <string> elapsed: "0:00";
+    in property <string> duration: "0:00";
+    in property <float> progress;
+    in property <bool> playing;
+    in property <bool> favorite;
+    callback connect(string, string, string, bool);
+    callback browse(string);
+    callback open-row(int, bool);
+    in-out property <bool> stream-only;
+    callback load-more();
+    callback search(string);
+    callback toggle();
+    callback previous();
+    callback next();
+    callback seek(float);
+    callback toggle-favorite();
+    callback similar();
+    callback download();
+
+    if !connected: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 366px;
+                spacing: 10px;
+                Text { text: "Pulse"; color: #faf7ff; font-size: 34px; font-weight: 700; }
+                Text { text: "Conecta tu biblioteca musical"; color: #b1aabd; }
+                Button { text: plex ? "Proveedor · Plex" : "Proveedor · Navidrome"; clicked => { plex = !plex; } }
+                server := LineEdit { placeholder-text: plex ? "https://servidor:32400" : "https://servidor:4533"; }
+                user := LineEdit { placeholder-text: "Usuario"; }
+                credential := LineEdit { placeholder-text: plex ? "Token de Plex" : "Contraseña"; input-type: password; }
+                Button {
+                    text: busy ? "Conectando…" : "Conectar";
+                    enabled: !busy;
+                    clicked => { root.connect(server.text, user.text, credential.text, plex); }
+                }
+                Text { text: root.status; color: #dca8c1; wrap: word-wrap; }
+            }
+        }
+        private property <bool> plex;
+    }
+
+    if connected: VerticalLayout {
+        HorizontalLayout {
+            Rectangle {
+                width: 200px;
+                background: #13131b;
+                VerticalLayout {
+                    padding: 13px;
+                    spacing: 6px;
+                    LineEdit { placeholder-text: "Buscar en tu biblioteca"; accepted(value) => { root.search(value); } }
+                    Text { text: "BIBLIOTECA"; color: #9b91ad; height: 30px; vertical-alignment: center; font-size: 11px; }
+                    for label in ["Álbumes", "Favoritos", "Playlists", "Descargas", "Solicitudes"]: MenuItem {
+                        label: label;
+                        selected: root.screen-title == label;
+                        activate => { root.browse(label); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Text { text: "●  Biblioteca conectada"; color: #a7dabf; font-size: 12px; }
+                }
+            }
+            Rectangle {
+                background: @linear-gradient(160deg, #241a35 0%, #0b0b0f 32%, #0b0b0f 100%);
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 10px;
+                    Text { text: root.screen-title; color: #fff; font-size: 30px; font-weight: 700; }
+                    if root.busy || root.status != "": Text {
+                        text: root.busy ? "Cargando…" : root.status;
+                        color: #c7b5e0;
+                        wrap: word-wrap;
+                    }
+                    CheckBox {
+                        text: "Reproducir desde el servidor";
+                        checked <=> root.stream-only;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for row[index] in root.entries: Rectangle {
+                            height: 55px;
+                            border-radius: 9px;
+                            background: cell.has-hover ? #242234 : transparent;
+                            animate background { duration: 130ms; }
+                            VerticalLayout {
+                                padding-left: 12px;
+                                alignment: center;
+                                Text { text: row.title; color: #f8f4ff; overflow: elide; }
+                                Text { text: row.subtitle; color: #a99fb9; overflow: elide; font-size: 12px; }
+                            }
+                            cell := TouchArea { clicked => { root.open-row(index, root.stream-only); } }
+                        }
+                    }
+                    if root.can-load-more: Button { text: "Cargar más álbumes"; clicked => { root.load-more(); } }
+                }
+            }
+        }
+        Rectangle {
+            height: 82px;
+            background: #15151e;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 15px;
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 10px;
+                    clip: true;
+                    background: #292238;
+                    Image { source: root.artwork; image-fit: cover; width: parent.width; height: parent.height; }
+                }
+                VerticalLayout {
+                    width: 190px;
+                    alignment: center;
+                    Text { text: root.now-title; color: #fff; overflow: elide; }
+                    Text { text: root.now-artist; color: #ada4bf; overflow: elide; font-size: 12px; }
+                }
+                Button { text: root.favorite ? "♥" : "♡"; clicked => { root.toggle-favorite(); } }
+                Button { text: "Similares"; clicked => { root.similar(); } }
+                Button { text: "Descargar original"; clicked => { root.download(); } }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        Button { text: "⏮"; clicked => { root.previous(); } }
+                        Button { text: root.playing ? "❚❚" : "▶"; clicked => { root.toggle(); } }
+                        Button { text: "⏭"; clicked => { root.next(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: root.elapsed; color: #aaa0bc; font-size: 11px; }
+                        Rectangle {
+                            height: 12px; horizontal-stretch: 1;
+                            Rectangle { y: 4px; height: 4px; border-radius: 2px; background: #3d3549; }
+                            Rectangle { y: 4px; width: parent.width * root.progress; height: 4px; border-radius: 2px; background: #a56ae7; }
+                            seek-hit := TouchArea {
+                                clicked => { root.seek(seek-hit.mouse-x / self.width); }
+                            }
+                        }
+                        Text { text: root.duration; color: #aaa0bc; font-size: 11px; }
+                    }
+                }
+            }
+        }
+    }
+}
