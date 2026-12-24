@@ -1,5 +1,6 @@
+import { RemoteCover } from "./RemoteCover";
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Disc3, Download, Music2, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import type { MusicReqJob } from "../types";
 import { formatDuration } from "../utils";
 
@@ -20,7 +21,7 @@ export function RequestProgress({ job }: { job: MusicReqJob }) {
           {labels[job.status] ?? "Solicitado"}{job.status === "downloading" && ` · ${percent}%`}
         </span>
         {job.status === "downloading" && (
-          <span className="flex gap-2">
+          <span className="flex flex-wrap gap-x-2">
             {job.speedBytesSec > 0 && <span>{format.format(job.speedBytesSec / 1_000_000)} MB/s</span>}
             {typeof job.etaSec === "number" && job.etaSec > 0 && <span>~{formatDuration(job.etaSec)} restantes</span>}
           </span>
@@ -35,13 +36,12 @@ export function RequestProgress({ job }: { job: MusicReqJob }) {
 }
 
 function RequestTitle({ job }: { job: MusicReqJob }) {
-  const Icon = job.type === "album" ? Disc3 : job.type === "track" ? Music2 : Download;
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[rgb(var(--accent-rgb)/.13)] text-[rgb(var(--accent-rgb))]">
-        <Icon size={17} />
+      <span className="h-9 w-9 shrink-0">
+        <RemoteCover url={job.coverUrl ?? null} alt="" />
       </span>
-      <span className="min-w-0">
+      <span className="min-w-0 flex-1">
         <strong className="block truncate text-sm font-semibold">{job.title}</strong>
         <span className="block truncate text-xs text-white/55">
           {job.type === "album" ? "Álbum · " : job.type === "track" ? "Canción · " : ""}{job.artist}

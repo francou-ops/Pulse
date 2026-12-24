@@ -75,7 +75,7 @@ pub async fn connect_device_name(app: tauri::AppHandle) -> Option<String> {
 pub fn start(app: tauri::AppHandle) {
     let heartbeat = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(3));
+        let mut tick = tokio::time::interval(Duration::from_millis(1500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
@@ -87,7 +87,7 @@ pub fn start(app: tauri::AppHandle) {
     });
 
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;

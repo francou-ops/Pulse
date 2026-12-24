@@ -5,6 +5,7 @@ import type { MusicReqJob, MusicReqRequestBody, MusicReqSearchItem, SearchResult
 import { formatDuration } from "../utils";
 import { RequestProgress } from "./RequestActivity";
 import { requestKey } from "../hooks/useMusicRequests";
+import { RemoteCover } from "./RemoteCover";
 import { CoverArt } from "./CoverArt";
 
 const HISTORY_LIMIT = 8;
@@ -238,6 +239,80 @@ export function CommandSearch({
             </div>
           ) : (
             <div className="space-y-4">
+              {results.artists.length > 0 && (
+                <div>
+                  <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
+                    <Mic className="h-3 w-3" /> Artistas
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {results.artists.map((artist) => (
+                      <button
+                        key={artist.id}
+                        onClick={() => {
+                          remember();
+                          onOpenArtist(artist.id);
+                          onClose();
+                        }}
+                        className="flex items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-white/[0.07]"
+                      >
+                        <CoverArt
+                          coverId={artist.coverArt}
+                          alt={artist.name}
+                          size={120}
+                          rounded="rounded-full"
+                          className="h-9 w-9 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-white">
+                            {artist.name}
+                          </div>
+                          <div className="text-[11px] text-white/40">
+                            {artist.albumCount} álbumes
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {results.albums.length > 0 && (
+                <div>
+                  <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
+                    <Disc3 className="h-3 w-3" /> Álbumes
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {results.albums.map((album) => (
+                      <button
+                        key={album.id}
+                        onClick={() => {
+                          remember();
+                          onOpenAlbum(album.id);
+                          onClose();
+                        }}
+                        className="flex items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-white/[0.07]"
+                      >
+                        <CoverArt
+                          coverId={album.coverArt}
+                          alt={album.name}
+                          size={120}
+                          rounded="rounded-lg"
+                          className="h-10 w-10 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-white">
+                            {album.name}
+                          </div>
+                          <div className="truncate text-[11px] text-white/40">
+                            {album.artist}
+                            {album.year ? ` · ${album.year}` : ""}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {results.songs.length > 0 && (
                 <div>
                   <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
@@ -282,7 +357,7 @@ export function CommandSearch({
                   <h3 className="px-2 text-xs font-semibold text-white/50">Disponibles para descargar</h3>
                   {available.map(item => (
                     <div key={requestKey(item)} className="flex items-center gap-3 rounded-xl bg-white/[0.04] px-3 py-2">
-                      <Music2 className="h-4 w-4 shrink-0 text-white/40" />
+                      <div className="h-10 w-10 shrink-0"><RemoteCover url={item.coverUrl ?? null} alt="" /></div>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm">{item.title}</div>
                         <div className="truncate text-xs text-white/55">{item.type === "album" ? "Álbum · " : ""}{item.artist}</div>
@@ -296,80 +371,7 @@ export function CommandSearch({
                   ))}
                 </section>
               )}
-              {results.artists.length > 0 && (
-                <div>
-                  <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
-                    <Mic className="h-3 w-3" /> Artistas
-                  </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    {results.artists.map((artist) => (
-                      <button
-                        key={artist.id}
-                        onClick={() => {
-                          remember();
-                          onOpenArtist(artist.id);
-                          onClose();
-                        }}
-                        className="flex items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-white/[0.07]"
-                      >
-                        <CoverArt
-                          coverId={artist.coverArt}
-                          alt={artist.name}
-                          size={120}
-                          rounded="rounded-full"
-                          className="h-9 w-9 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-white">
-                            {artist.name}
-                          </div>
-                          <div className="text-[11px] text-white/40">
-                            {artist.albumCount} álbumes
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
-              {results.albums.length > 0 && (
-                <div>
-                  <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-white/35">
-                    <Disc3 className="h-3 w-3" /> Álbumes
-                  </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    {results.albums.map((album) => (
-                      <button
-                        key={album.id}
-                        onClick={() => {
-                          remember();
-                          onOpenAlbum(album.id);
-                          onClose();
-                        }}
-                        className="flex items-center gap-2.5 rounded-xl p-2 text-left transition hover:bg-white/[0.07]"
-                      >
-                        <CoverArt
-                          coverId={album.coverArt}
-                          alt={album.name}
-                          size={120}
-                          rounded="rounded-lg"
-                          className="h-10 w-10 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-white">
-                            {album.name}
-                          </div>
-                          <div className="truncate text-[11px] text-white/40">
-                            {album.artist}
-                            {album.year ? ` · ${album.year}` : ""}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
             </div>
           )}

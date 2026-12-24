@@ -169,19 +169,21 @@ input[type="range"].pulse-slider:hover::-webkit-slider-thumb {
 @media (max-width: 767px) {
   .tinta-app, .tinta-app .tinta-main { background-color: #141417; color: #f4f0f5; }
   .tinta-app .dynamic-glow { display: none; }
-  .tinta-app .tinta-top { min-height: 60px; padding-inline: 22px; }
-  .tinta-app .tinta-body { padding-inline: 22px; }
+  .tinta-app { min-width: 0; max-width: 100%; }
+  .tinta-app .tinta-top { min-height: 60px; gap: 8px; padding-inline: clamp(14px, 5vw, 22px); }
+  .tinta-app .tinta-body { padding-inline: clamp(14px, 5vw, 22px); }
   .tinta-app .tinta-continue {
-    background: linear-gradient(100deg, rgb(var(--accent-rgb) / .20), rgb(255 255 255 / .035));
+    background: linear-gradient(100deg, rgba(var(--accent-rgb), .20), rgb(255 255 255 / .035));
   }
   .tinta-dock, .tinta-tabs { background: #18181c; }
   .tinta-dock { border-top-color: rgb(255 255 255 / .05); }
   .tinta-mini { border: 1px solid rgb(255 255 255 / .08); border-radius: 13px; }
-  .tinta-tabs button { min-height: 44px; flex: 1; }
+  .tinta-tabs button { min-height: 44px; min-width: 0; flex: 1; }
   .tinta-search { align-items: flex-end; padding: 0; }
   .tinta-search-panel { border-radius: 22px 22px 0 0; background: #202025; padding-bottom: env(safe-area-inset-bottom); }
   .tinta-expanded {
-    background: radial-gradient(ellipse at 50% 0, rgb(var(--accent-rgb) / .20), transparent 62%), #141417;
+    background-color: #141417;
+    background-image: radial-gradient(ellipse at 50% 0, rgba(var(--accent-rgb), .20), transparent 62%);
     padding-inline: 26px;
   }
   .tinta-large-cover { margin-block: 1rem; }

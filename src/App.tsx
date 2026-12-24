@@ -377,14 +377,18 @@ export function App() {
         setResumePeer(other.sort((a,b) => Number(Boolean(b.isPlaying)) - Number(Boolean(a.isPlaying)) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null);
         if (!outputId) return;
         const peer = peers.find(d => d.deviceId === outputId);
-        if (peer) { misses = 0; setRemoteOutput(peer); }
+        if (peer) {
+          misses = 0;
+          setRemoteOutput(current => current?.deviceId === peer.deviceId &&
+            (peer.updatedAt ?? 0) >= (current.updatedAt ?? 0) ? peer : current);
+        }
         else if (++misses >= 3) setRemoteOutput(null);
       } catch {
         // Keep the last confirmed destination during temporary network errors.
       } finally { pending = false; }
     }
     void refreshPeers();
-    const timer = window.setInterval(refreshPeers, 3500);
+    const timer = window.setInterval(refreshPeers, outputId ? 1000 : 3500);
     return () => { active = false; window.clearInterval(timer); };
   }, [outputId, connectDeviceId, connection?.connected, config?.musicReqUrl]);
 
@@ -403,6 +407,7 @@ export function App() {
 
   async function bringHere(incoming: ConnectDevice) {
     if (!incoming.songId) return;
+    transferSequence.current++;
     await startAt(incoming.songId, currentPosition(incoming), !incoming.isPlaying);
     if (incoming.isPlaying) await api.connectSendCommand({targetDeviceId: incoming.deviceId, action: "pause"});
     setRemoteOutput(null);
@@ -428,40 +433,64 @@ export function App() {
       return;
     }
     if (!source.songId) return;
-    const previousUpdate = device.updatedAt ?? 0;
-    const position = currentPosition(source);
-    if (!device.deviceId.startsWith("p2-")) {
-      throw new Error(`${device.deviceName} necesita Pulse 0.3.27 o posterior. Actualízalo y vuelve a abrir Pulse.`);
-    }
-    const transfer = {
-      targetDeviceId: device.deviceId, songId: source.songId, value: position,
-    };
     const queueIds = source.deviceId === connectDeviceId
       ? local.queue.slice(local.queueIndex + 1, local.queueIndex + 13).map(song => song.id)
       : [];
-    try {
-      await api.connectSendCommand({...transfer, action: source.isPlaying ? "transfer" : "transfer_paused", ...(queueIds.length ? {queueIds} : {})});
-    } catch (error) {
-      if (!String(error).includes("HTTP 400")) throw error;
-      // Older relays accept play/pause. The receiver needs songId and value to load a track.
-      await api.connectSendCommand({...transfer, action: source.isPlaying ? "play" : "pause"});
+    const confirmed = await transferTrack(device, source.songId, currentPosition(source), Boolean(source.isPlaying), queueIds);
+    if (!confirmed) return;
+    setRemoteOutput(confirmed);
+    if (source.isPlaying && source.deviceId === connectDeviceId) {
+      if (latest.current.currentSong?.id === source.songId) await api.setPlaying(false);
+    } else if (source.isPlaying) {
+      await api.connectSendCommand({targetDeviceId: source.deviceId, action: "pause"});
     }
+  }
+
+  const transferSequence = useRef(0);
+  const transferRequests = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => () => { transferSequence.current++; }, [outputId]);
+
+  async function transferTrack(device: ConnectDevice, songId: string, position: number, playing: boolean, queueIds: string[]) {
+    if (!device.deviceId.startsWith("p2-")) {
+      throw new Error(`${device.deviceName} necesita Pulse 0.3.27 o posterior.`);
+    }
+    const sequence = ++transferSequence.current;
+    const transfer = { targetDeviceId: device.deviceId, songId, value: position };
+    const send = transferRequests.current.then(async () => {
+      if (sequence !== transferSequence.current) return;
+      try {
+        await api.connectSendCommand({...transfer, action: playing ? "transfer" : "transfer_paused", ...(queueIds.length ? {queueIds} : {})});
+      } catch (error) {
+        if (!String(error).includes("HTTP 400")) throw error;
+        await api.connectSendCommand({...transfer, action: playing ? "play" : "pause"});
+      }
+    });
+    transferRequests.current = send.catch(() => {});
+    await send;
     for (let attempt = 0; attempt < 24; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 750));
+      if (sequence !== transferSequence.current) return;
       const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
-      const confirmed = peers.find(peer => peer.deviceId === device.deviceId && peer.songId === source.songId &&
-        (peer.updatedAt ?? 0) > previousUpdate && Boolean(peer.isPlaying) === Boolean(source.isPlaying) &&
-        Math.abs((peer.positionSec ?? 0) - position) < (source.isPlaying ? 12 : 2));
-      if (!confirmed) continue;
-      setRemoteOutput(confirmed);
-      if (source.isPlaying && source.deviceId === connectDeviceId) {
-        if (latest.current.currentSong?.id === source.songId) await api.setPlaying(false);
-      } else if (source.isPlaying) {
-        await api.connectSendCommand({targetDeviceId: source.deviceId, action: "pause"});
-      }
-      return;
+      if (sequence !== transferSequence.current) return;
+      const confirmed = peers.find(peer => peer.deviceId === device.deviceId && peer.songId === songId &&
+        (peer.updatedAt ?? 0) > (device.updatedAt ?? 0) && Boolean(peer.isPlaying) === playing &&
+        Math.abs((peer.positionSec ?? 0) - position) < (playing ? 12 : 2));
+      if (confirmed) return confirmed;
     }
-    throw new Error("El destino no confirmó la canción y la posición. Se mantuvo la salida anterior. Comprueba que music-req reenvíe songId y value.");
+    throw new Error(`${device.deviceName} no confirmó el cambio de canción.`);
+  }
+
+  async function playSelection(songs: Song[], index: number, position = 0, original = false) {
+    if (!remoteOutput) return api.playQueue(songs, index, position || undefined, original);
+    const song = songs[index];
+    if (!song) return;
+    try {
+      const confirmed = await transferTrack(remoteOutput, song.id, position, true,
+        songs.slice(index + 1, index + 13).map(entry => entry.id));
+      if (confirmed) setRemoteOutput(confirmed);
+    } catch (error) {
+      showToast(String(error));
+    }
   }
 
   const localOutput: ConnectDevice = {
@@ -481,6 +510,9 @@ export function App() {
     void invoke("register_connect", {deviceId: connectDeviceId, deviceName}).catch(error => showToast(String(error)));
   }, [connectDeviceId, deviceName]);
 
+  const [remoteSeek, setRemoteSeek] = useState<{
+    deviceId: string; songId: string | undefined; position: number; sentAt: number; updatedAt: number;
+  } | null>(null);
   const [remoteTime, setRemoteTime] = useState(Date.now);
   useEffect(() => {
     if (!outputId) return;
@@ -495,18 +527,35 @@ export function App() {
     artistId: null, albumId: null, track: null, discNumber: null, year: null,
     suffix: null, bitRate: null, samplingRate: null, bitDepth: null, starred: false,
   } : null;
+  const remotePosition = remoteOutput ? currentPosition(remoteOutput, remoteTime) : 0;
+  const seekPosition = remoteSeek && remoteOutput?.isPlaying
+    ? remoteSeek.position + Math.max(0, remoteTime - remoteSeek.sentAt) / 1000
+    : remoteSeek?.position ?? 0;
+  const showPendingSeek = remoteSeek && remoteOutput &&
+    remoteSeek.deviceId === remoteOutput.deviceId && remoteSeek.songId === remoteOutput.songId &&
+    remoteTime - remoteSeek.sentAt < 4000 &&
+    !((remoteOutput.updatedAt ?? 0) > remoteSeek.updatedAt && Math.abs(remotePosition - seekPosition) < 1.5);
+
   const playerState: PlaybackState = remoteOutput ? {
     ...INITIAL_PLAYBACK, currentSong: remoteSong, queue: remoteSong ? [remoteSong] : [],
-    durationSecs: remoteOutput.durationSec ?? 0, positionSecs: currentPosition(remoteOutput, remoteTime),
+    durationSecs: remoteOutput.durationSec ?? 0, positionSecs: showPendingSeek ? Math.min(remoteOutput.durationSec || Infinity, seekPosition) : remotePosition,
     volume: remoteOutput.volume ?? playback.volume, isPlaying: Boolean(remoteOutput.isPlaying),
     qualityLabel: remoteOutput.deviceName,
   } : playback;
 
   function sendPlaybackControl(action: string, local: () => Promise<unknown>, value?: number) {
+    const pendingSeek = remoteOutput && action === "seek" && value !== undefined ? {
+      deviceId: remoteOutput.deviceId, songId: remoteOutput.songId, position: value,
+      sentAt: Date.now(), updatedAt: remoteOutput.updatedAt ?? 0,
+    } : null;
+    if (pendingSeek) setRemoteSeek(pendingSeek);
     const task = remoteOutput
       ? api.connectSendCommand({targetDeviceId: remoteOutput.deviceId, action, ...(value === undefined ? {} : {value})})
       : local();
-    void task.catch(error => showToast(String(error)));
+    void task.catch(error => {
+      if (pendingSeek) setRemoteSeek(current => current === pendingSeek ? null : current);
+      showToast(String(error));
+    });
   }
 
   const toggleActivePlayback = () => sendPlaybackControl(remoteOutput?.isPlaying ? "pause" : "play", api.togglePause);
@@ -753,7 +802,7 @@ export function App() {
     try {
       const detail = await api.getAlbum(albumId);
       if (detail.songs.length > 0) {
-        await api.playQueue(detail.songs, 0);
+        await playSelection(detail.songs, 0);
       }
     } catch (err) {
       setViewError(typeof err === "string" ? err : String(err));
@@ -858,7 +907,7 @@ export function App() {
           id: "play",
           label: "Reproducir ahora",
           icon: <Play className="h-3.5 w-3.5 fill-current" />,
-          onClick: () => api.playQueue([song], 0),
+          onClick: () => playSelection([song], 0),
         },
         {
           id: "download-song",
@@ -925,7 +974,7 @@ export function App() {
           icon: <Mic2 className="h-3.5 w-3.5" />,
           onClick: () => {
             if (playback.currentSong?.id !== song.id) {
-              api.playQueue([song], 0);
+              playSelection([song], 0);
             }
             setShowLyrics(true);
           },
@@ -973,7 +1022,7 @@ export function App() {
             const songs = await resolveAlbumSongs(album);
             if (songs.length === 0) return;
             api.setShuffle(true);
-            api.playQueue(songs, Math.floor(Math.random() * songs.length));
+            playSelection(songs, Math.floor(Math.random() * songs.length));
           },
         },
         {
@@ -1275,9 +1324,9 @@ export function App() {
                 </>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <button type="button" aria-label="Ajustes" onClick={() => setShowSettings(true)}
-                className="grid h-11 w-11 place-items-center rounded-full md:hidden"><MoreHorizontal size={22}/></button>
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-full md:hidden"><MoreHorizontal size={22}/></button>
               {availableUpdate && (
                 <button
                   type="button"
@@ -1289,7 +1338,7 @@ export function App() {
                 </button>
               )}
               {playback.error && (
-                <div className="max-w-md truncate rounded-full border border-red-500/25 bg-red-500/15 px-3 py-1 text-[11px] text-red-200 backdrop-blur-md">
+                <div className="min-w-0 max-w-md truncate rounded-full border border-red-500/25 bg-red-500/15 px-3 py-1 text-[11px] text-red-200 backdrop-blur-md">
                   {playback.error}
                 </div>
               )}
@@ -1318,7 +1367,7 @@ export function App() {
                         Tu música en alta fidelidad desde {connection.serverUrl}
                       </p>
                     </div>
-                    <div className="tinta-resume grid gap-3 md:max-w-3xl md:grid-cols-2">
+                    <div className="tinta-resume grid grid-cols-[minmax(0,1fr)] gap-3 md:max-w-3xl md:grid-cols-2">
                       {playerState.currentSong && (
                         <button type="button" onClick={() => {
                             if (window.matchMedia("(min-width: 768px)").matches) {
@@ -1478,7 +1527,7 @@ export function App() {
                           <button
                             onClick={() =>
                               albumDetail.songs.length > 0 &&
-                              api.playQueue(albumDetail.songs, 0)
+                              playSelection(albumDetail.songs, 0)
                             }
                             className="flex items-center gap-2 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-[#0B0B0F] shadow-lg transition hover:scale-[1.03] active:scale-[0.98]"
                           >
@@ -1492,7 +1541,7 @@ export function App() {
                               const idx = Math.floor(
                                 Math.random() * albumDetail.songs.length
                               );
-                              api.playQueue(albumDetail.songs, idx);
+                              playSelection(albumDetail.songs, idx);
                             }}
                             className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.07] px-5 py-2.5 text-sm font-medium text-white transition hover:bg-white/[0.13]"
                           >
@@ -1542,7 +1591,7 @@ export function App() {
                           index={idx}
                           isCurrent={playback.currentSong?.id === song.id}
                           isPlaying={playback.isPlaying}
-                          onPlay={() => api.playQueue(albumDetail.songs, idx)}
+                          onPlay={() => playSelection(albumDetail.songs, idx)}
                           onToggleStar={handleToggleStarSong}
                           onEnqueue={(s) => api.enqueueSong(s)}
                           onOpenMenu={openSongMenu}
@@ -1635,7 +1684,7 @@ export function App() {
                       </div>
                       {starred.songs.length > 0 && (
                         <button
-                          onClick={() => api.playQueue(starred.songs, 0)}
+                          onClick={() => playSelection(starred.songs, 0)}
                           className="flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-semibold text-[#0B0B0F] transition hover:scale-[1.03]"
                         >
                           <Play className="h-4 w-4 fill-current" />
@@ -1693,7 +1742,7 @@ export function App() {
                                 showCover
                                 isCurrent={playback.currentSong?.id === song.id}
                                 isPlaying={playback.isPlaying}
-                                onPlay={() => api.playQueue(filtered, idx)}
+                                onPlay={() => playSelection(filtered, idx)}
                                 onToggleStar={handleToggleStarSong}
                                 onEnqueue={(s) => api.enqueueSong(s)}
                                 onOpenMenu={openSongMenu}
@@ -1791,7 +1840,7 @@ export function App() {
                           <button
                             onClick={() =>
                               playlistDetail.songs.length > 0 &&
-                              api.playQueue(playlistDetail.songs, 0)
+                              playSelection(playlistDetail.songs, 0)
                             }
                             className="flex items-center gap-2 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-[#0B0B0F] transition hover:scale-[1.03]"
                           >
@@ -1812,7 +1861,7 @@ export function App() {
                           isCurrent={playback.currentSong?.id === song.id}
                           isPlaying={playback.isPlaying}
                           onPlay={() =>
-                            api.playQueue(playlistDetail.songs, idx)
+                            playSelection(playlistDetail.songs, idx)
                           }
                           onToggleStar={handleToggleStarSong}
                           onEnqueue={(s) => api.enqueueSong(s)}
@@ -1837,8 +1886,11 @@ export function App() {
                       config.scrobbleEnabled,undefined,undefined,q).then(setConfig).catch(e => showToast(String(e)))}
                     onTogglePreferOffline={v => config && api.updateSettings(config.streamingQuality,config.lrclibEnabled,
                       config.scrobbleEnabled,undefined,undefined,undefined,v).then(setConfig).catch(e => showToast(String(e)))}
-                    onPlayQueue={(songs, idx) => api.playQueue(songs, idx)}
-                    onStreamFlacFromServer={song => api.playQueue([song],0,0,true)}
+                    onPlayQueue={(songs, idx) => playSelection(songs, idx)}
+                    onStreamFlacFromServer={song => {
+                      if (remoteOutput) showToast("Elige la calidad en el dispositivo de salida.");
+                      else void playSelection([song], 0, 0, true);
+                    }}
                   />
                 )}
               </div>
@@ -1849,16 +1901,16 @@ export function App() {
         {/* Full-screen Lyrics Overlay */}
         {showLyrics && !showMobileNowPlaying && (
           <LyricsOverlay
-            song={playback.currentSong}
-            positionSecs={playback.positionSecs}
-            onSeek={(s) => api.seekTo(s)}
+            song={playerState.currentSong}
+            positionSecs={playerState.positionSecs}
+            onSeek={seconds => sendPlaybackControl("seek", () => api.seekTo(seconds), seconds)}
             onClose={() => setShowLyrics(false)}
             onAccent={applyAccent}
           />
         )}
 
         {/* Queue Drawer */}
-        {showQueue && (
+        {showQueue && !remoteOutput && (
           <QueueDrawer
             playback={playback}
             onPlayIndex={(idx) => api.playQueueIndex(idx)}
@@ -1900,7 +1952,7 @@ export function App() {
         onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
         onToggleStar={handleToggleStarSong}
         onToggleLyrics={() => setShowLyrics((p) => !p)}
-        onToggleQueue={() => setShowQueue((p) => !p)}
+        onToggleQueue={remoteOutput ? undefined : () => setShowQueue((p) => !p)}
         onAccent={applyAccent}
         onOpenAlbum={(id) => navigate({ type: "album", id })}
         onOpenArtist={(id) => navigate({ type: "artist", id })}
@@ -2019,7 +2071,7 @@ export function App() {
           onShowRequests={() => { setShowSearch(false); setSearchPreset(""); setShowRequests(true); }}
           historyKey={"pulse.search." + JSON.stringify([connection.serverUrl, connection.username])}
           onClose={() => { setShowSearch(false); setSearchPreset(""); }}
-          onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
+          onPlaySong={(songs, idx) => playSelection(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}
           onOpenArtist={(id) => navigate({ type: "artist", id })}
         />

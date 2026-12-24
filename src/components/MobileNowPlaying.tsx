@@ -113,14 +113,6 @@ export function MobileNowPlaying({
         }
       }}
     >
-      <div
-        className="pointer-events-none fixed inset-0 opacity-30"
-        style={{
-          background:
-            "radial-gradient(circle at 50% 25%, rgba(var(--accent-rgb), 0.55), transparent 65%)",
-        }}
-      />
-
       {/* Top bar */}
       <div className="relative flex items-center justify-between">
         <button
