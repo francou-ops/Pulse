@@ -66,7 +66,7 @@ import type {
   StarredData,
   StreamingQuality,
 } from "./types";
-import { formatBytes, formatDuration, formatTransferRate, totalDurationLabel } from "./utils";
+import { formatBytes, formatDuration, formatEta, formatTransferRate, totalDurationLabel } from "./utils";
 
 function savedConnectName() {
   const name = localStorage.getItem("pulse_connect_name")?.trim();
@@ -298,6 +298,7 @@ export function App() {
   const [albumGenre, setAlbumGenre] = useState("");
   const [selectedAlbums, setSelectedAlbums] = useState<Set<string> | null>(null);
   const [albumBatchBusy, setAlbumBatchBusy] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const visibleAlbums = useMemo(() => albums.filter(album =>
     !albumGenre || album.genre?.trim() === albumGenre), [albums, albumGenre]);
   const visibleSelectedCount = selectedAlbums ? visibleAlbums.filter(album => selectedAlbums.has(album.id)).length : 0;
@@ -892,6 +893,22 @@ export function App() {
     let completed = 0;
     const queue: Song[] = [];
     const seen = new Set<string>();
+    const batchStartedAt = performance.now();
+    let estimatedTracks = selection.reduce((total, album) => total + Math.max(0, album.songCount), 0);
+    let unknownAlbums = selection.filter(album => album.songCount <= 0).length;
+    let remainingTracks = estimatedTracks;
+    let completedAlbums = 0;
+    let successfulTracks = 0;
+    function updateBatchProgress() {
+      if (action !== "download" || session !== sessionId.current) return;
+      const elapsed = (performance.now() - batchStartedAt) / 1000;
+      const eta = successfulTracks >= 2 && !unknownAlbums && remainingTracks > 0
+        ? formatEta(elapsed / successfulTracks * remainingTracks) : null;
+      const countLabel = unknownAlbums ? `${successfulTracks} descargadas` : `${successfulTracks}/${estimatedTracks} descargadas`;
+      setBatchProgress(`Lote · ${completedAlbums}/${selection.length} álbumes procesados · ${countLabel}` +
+        (eta ? ` · ${eta} para el lote` : remainingTracks > 0 || unknownAlbums > 0 ? " · Calculando tiempo del lote…" : ""));
+    }
+    updateBatchProgress();
     try {
       for (const album of selection) {
         if (session !== sessionId.current) return;
@@ -901,7 +918,8 @@ export function App() {
             completed++;
             continue;
           }
-          const songs = (await resolveAlbumSongs(album)).filter(song => {
+          const tracks = await resolveAlbumSongs(album);
+          const songs = tracks.filter(song => {
             if (seen.has(song.id)) return false;
             seen.add(song.id);
             return true;
@@ -909,12 +927,36 @@ export function App() {
           if (session !== sessionId.current) return;
           if (action === "next") queue.push(...songs);
           else {
-            const results = await Promise.allSettled(songs.map(song => download(song, config?.downloadQuality)));
-            completed += results.filter(result => result.status === "fulfilled").length;
-            failures += results.filter(result => result.status === "rejected").length;
+            const adjustment = songs.length - Math.max(0, album.songCount);
+            estimatedTracks += adjustment;
+            remainingTracks += adjustment;
+            if (album.songCount <= 0) unknownAlbums--;
+            updateBatchProgress();
+            await Promise.allSettled(songs.map(async song => {
+              try {
+                await download(song, config?.downloadQuality);
+                successfulTracks++;
+              } catch {
+                failures++;
+              } finally {
+                remainingTracks--;
+                updateBatchProgress();
+              }
+            }));
+            completed = successfulTracks;
+            completedAlbums++;
+            updateBatchProgress();
           }
         } catch {
           failures++;
+          if (action === "download") {
+            const count = Math.max(0, album.songCount);
+            estimatedTracks -= count;
+            remainingTracks -= count;
+            if (album.songCount <= 0) unknownAlbums--;
+            completedAlbums++;
+            updateBatchProgress();
+          }
         }
       }
       if (session !== sessionId.current) return;
@@ -927,6 +969,7 @@ export function App() {
       showToast(String(error));
     } finally {
       setAlbumBatchBusy(false);
+      if (action === "download") setBatchProgress(null);
     }
   }
 
@@ -2116,7 +2159,10 @@ export function App() {
           <MonitorSpeaker size={14} /> Salida en {remoteOutput?.deviceName ?? receiver?.name}
         </button>
       )}
-      {progress && <div role="status" className="shrink-0 break-words bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
+      {(progress || batchProgress) && <div role="status" className="shrink-0 break-words bg-zinc-900 px-4 py-2 text-xs text-emerald-300">
+        {batchProgress && <div>{batchProgress}</div>}
+        {progress && <div className="text-white/70">{progress}</div>}
+      </div>}
       {/* Mobile Bottom Tab Bar (< 768px) */}
       <nav className="tinta-tabs safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
         {[

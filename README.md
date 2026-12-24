@@ -43,6 +43,23 @@ Los instaladores se generan automáticamente en cada Release de [GitHub Releases
 
 > **Nota para macOS:** si la build no está notarizada por Apple Developer ID, la primera vez puedes abrirla desde **Ajustes del Sistema → Privacidad y seguridad → Abrir de todos modos**.
 
+### Instalar en Linux x86_64
+
+En Debian o Ubuntu, descarga el archivo `.deb` desde GitHub Releases. Instálalo usando la ruta al archivo para que APT pueda resolver las dependencias declaradas:
+
+```bash
+sudo apt install ./Pulse_*_amd64.deb
+```
+
+En otras distribuciones puedes probar el `.AppImage` de la misma release:
+
+```bash
+chmod +x Pulse_*_amd64.AppImage
+./Pulse_*_amd64.AppImage
+```
+
+El AppImage normalmente necesita FUSE 2. Si falta, usa el paquete FUSE 2 de tu distribución o añade `--appimage-extract-and-run` al comando. Pulse usa GTK y WebKitGTK 4.1 en Linux. Si una distribución antigua no ofrece las dependencias del `.deb`, prueba el AppImage antes de instalar paquetes de otra distribución.
+
 ## Compilar desde el código fuente
 
 ### Requisitos previos
@@ -62,14 +79,14 @@ npm install
 npm run tauri build -- --target aarch64-apple-darwin
 ```
 
-### Arch Linux / CachyOS (nativo, mínima RAM)
+### Arch Linux / CachyOS (paquete nativo)
 ```bash
 git clone https://github.com/francou-ops/Pulse.git
 cd Pulse/packaging/arch
 makepkg -si
 ```
 
-O compilación manual / `.AppImage`:
+O compilación manual desde el código fuente:
 ```bash
 sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool alsa-lib libsecret
 npm install

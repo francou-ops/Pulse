@@ -26,22 +26,20 @@ export function CoverArt({
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    if (!defer || visible || !container.current) return;
+    if (!defer || !coverId || !container.current) return;
     if (typeof IntersectionObserver === "undefined") {
       setVisible(true);
       return;
     }
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    }, {rootMargin: "160px"});
+      setVisible(entry.isIntersecting);
+      if (!entry.isIntersecting) setImage(null);
+    }, {rootMargin: "320px"});
     observer.observe(container.current);
     return () => observer.disconnect();
-  }, [defer, visible]);
+  }, [defer, coverId]);
 
-  const src = image && image.id === coverId && image.size === size ? image.url : null;
+  const src = (!defer || visible) && image && image.id === coverId && image.size === size ? image.url : null;
 
   useEffect(() => {
     if (!coverId || (defer && !visible)) return;
