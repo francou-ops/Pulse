@@ -2,6 +2,11 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.28]
+
+- Paquetes de Android, macOS y Linux reunidos en la misma publicación.
+- Android usa el código 3028. El flujo de publicación comprueba la versión y el código del APK y el AAB antes de adjuntarlos.
+
 ## [v0.3.27]
 
 - Inicio de Android adopta Tinta con el encabezado Pulse, los álbumes en dos columnas y la barra inferior con Descargas.
