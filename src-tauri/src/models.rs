@@ -333,6 +333,12 @@ pub struct MusicReqRequestResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MusicReqJob {
+    #[serde(rename = "type", default)]
+    pub item_type: Option<String>,
+    #[serde(default)]
+    pub track_count: Option<u32>,
+    #[serde(default)]
+    pub tracks_done: Option<u32>,
     pub job_id: String,
     pub title: String,
     pub artist: String,

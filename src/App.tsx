@@ -41,6 +41,8 @@ import { MobileNowPlaying } from "./components/MobileNowPlaying";
 import { Onboarding } from "./components/Onboarding";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueueDrawer } from "./components/QueueDrawer";
+import { RequestActivity, RequestStack } from "./components/RequestActivity";
+import { useMusicRequests } from "./hooks/useMusicRequests";
 import { RequestView } from "./components/RequestView";
 import { SettingsModal } from "./components/SettingsModal";
 import { SongInfoModal } from "./components/SongInfoModal";
@@ -63,7 +65,7 @@ import type {
   StarredData,
   StreamingQuality,
 } from "./types";
-import { totalDurationLabel } from "./utils";
+import { formatDuration, totalDurationLabel } from "./utils";
 
 type ViewState =
   | { type: "home" }
@@ -109,6 +111,8 @@ export function App() {
   const [playback, setPlayback] = useState<PlaybackState>(INITIAL_PLAYBACK);
   const [showLyrics, setShowLyrics] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [showRequests, setShowRequests] = useState(false);
+  const [searchPreset, setSearchPreset] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
 
@@ -574,6 +578,7 @@ export function App() {
   useEffect(() => {
     const onBack = () => {
       if (downloadSelection) setDownloadSelection(null);
+      else if (showRequests) setShowRequests(false);
       else if (showConnect) setShowConnect(false);
       else if (deleteAlbum) setDeleteAlbum(null);
       else if (infoSong) setInfoSong(null);
@@ -588,7 +593,7 @@ export function App() {
     };
     window.addEventListener("pulse-android-back", onBack);
     return () => window.removeEventListener("pulse-android-back", onBack);
-  }, [downloadSelection, showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
+  }, [showRequests, downloadSelection, showConnect, deleteAlbum, infoSong, contextMenu, showSettings, showSearch,
     showQueue, showLyrics, showMobileNowPlaying, history.length, goBack, view.type]);
 
   const goForward = useCallback(() => {
@@ -713,6 +718,10 @@ export function App() {
       // Ignore transient network errors
     }
   }, []);
+
+  const requestScope = JSON.stringify([connection?.serverUrl, connection?.username, config?.musicReqUrl]);
+  const canRequest = Boolean(connection?.connected && config?.musicReqUrl?.trim());
+  const requestActivity = useMusicRequests(requestScope, canRequest, refreshLibraryAfterDownload);
 
   async function handleSync() {
     setSyncing(true);
@@ -1282,18 +1291,31 @@ export function App() {
               </div>
             ) : (
               <div className="animate-fade-in">
-                {view.type === "home" && home && (
-                  <div className="space-y-9">
+                {view.type === "home" && (
+                  <div className="space-y-6 md:space-y-9">
                     <div>
-                      <h1 className="text-3xl font-bold tracking-tight text-white">
-                        Inicio
-                      </h1>
-                      <p className="mt-1 text-sm text-white/45">
+                      <h1 className="text-3xl font-bold tracking-tight text-white">Inicio</h1>
+                      <p className="mt-1 hidden text-sm text-white/45 md:block">
                         Tu música en alta fidelidad desde {connection.serverUrl}
                       </p>
                     </div>
+                    <div className="space-y-3 md:hidden">
+                      {playerState.currentSong && (
+                        <button type="button" onClick={() => setShowMobileNowPlaying(true)}
+                          className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-[rgb(var(--accent-rgb)/.10)] p-2.5 text-left">
+                          <CoverArt coverId={playerState.currentSong.coverArt} alt="" size={96}
+                            rounded="rounded-lg" className="h-11 w-11 shrink-0"/>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block truncate text-sm">Continuar desde {formatDuration(playerState.positionSecs)}</strong>
+                            <span className="block truncate text-xs text-white/55">{playerState.currentSong.title} · {playerState.currentSong.artist}</span>
+                          </span>
+                          <ChevronRight size={16} className="shrink-0 text-white/50"/>
+                        </button>
+                      )}
+                      {canRequest && <RequestStack jobs={requestActivity.jobs} onOpen={() => setShowRequests(true)}/>}
+                    </div>
 
-                    {home.recent.length > 0 && (
+                    {home && home.recent.length > 0 && (
                       <AlbumSection
                         title="Escuchados recientemente"
                         albums={home.recent}
@@ -1302,7 +1324,7 @@ export function App() {
                         onOpenMenu={openAlbumMenu}
                       />
                     )}
-                    {home.newest.length > 0 && (
+                    {home && home.newest.length > 0 && (
                       <AlbumSection
                         title="Añadidos hace poco"
                         albums={home.newest}
@@ -1311,7 +1333,7 @@ export function App() {
                         onOpenMenu={openAlbumMenu}
                       />
                     )}
-                    {home.frequent.length > 0 && (
+                    {home && home.frequent.length > 0 && (
                       <AlbumSection
                         title="Más escuchados"
                         albums={home.frequent}
@@ -1928,14 +1950,25 @@ export function App() {
       {/* Cmd+K Search Modal */}
       {showSearch && (
         <CommandSearch
-          canRequest={Boolean(config?.musicReqUrl?.trim())}
+          canRequest={canRequest}
+          initialQuery={searchPreset}
+          jobs={requestActivity.jobs}
+          jobsError={requestActivity.offline}
+          jobsRevision={requestActivity.revision}
+          onRequest={requestActivity.submit}
+          onShowRequests={() => { setShowSearch(false); setSearchPreset(""); setShowRequests(true); }}
           historyKey={"pulse.search." + JSON.stringify([connection.serverUrl, connection.username])}
-          onJobCompleted={refreshLibraryAfterDownload}
-          onClose={() => setShowSearch(false)}
+          onClose={() => { setShowSearch(false); setSearchPreset(""); }}
           onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}
           onOpenArtist={(id) => navigate({ type: "artist", id })}
         />
+      )}
+
+      {showRequests && (
+        <RequestActivity jobs={requestActivity.jobs} offline={requestActivity.offline}
+          onRetry={requestActivity.retry} onClose={() => setShowRequests(false)}
+          onFind={title => { setShowRequests(false); setSearchPreset(title); setShowSearch(true); }}/>
       )}
 
       {/* Settings Modal */}

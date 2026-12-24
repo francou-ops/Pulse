@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Clock3, Disc3, Loader2, Mic, Music2, Search, X } from "lucide-react";
 import { api } from "../api";
-import type { MusicReqJob, MusicReqSearchItem, SearchResults, Song } from "../types";
+import type { MusicReqJob, MusicReqRequestBody, MusicReqSearchItem, SearchResults, Song } from "../types";
 import { formatDuration } from "../utils";
+import { RequestProgress } from "./RequestActivity";
+import { requestKey } from "../hooks/useMusicRequests";
 import { CoverArt } from "./CoverArt";
 
 const HISTORY_LIMIT = 8;
 const EMPTY_RESULTS: SearchResults = { songs: [], albums: [], artists: [] };
 const JOB_LABELS: Record<MusicReqJob["status"], string> = {
+  queued: "En espera",
   searching: "Buscando",
   downloading: "Descargando",
   tagging: "Preparando",
@@ -33,7 +36,12 @@ function loadHistory(key: string): string[] {
 interface CommandSearchProps {
   canRequest: boolean;
   historyKey: string;
-  onJobCompleted: () => void;
+  initialQuery?: string;
+  jobs: MusicReqJob[];
+  jobsError: boolean;
+  jobsRevision: number;
+  onRequest: (body: MusicReqRequestBody) => Promise<void>;
+  onShowRequests: () => void;
   onClose: () => void;
   onPlaySong: (songs: Song[], idx: number) => void;
   onOpenAlbum: (albumId: string) => void;
@@ -41,13 +49,13 @@ interface CommandSearchProps {
 }
 
 export function CommandSearch({
-  canRequest, historyKey, onJobCompleted, onClose,
+  canRequest, historyKey, initialQuery = "", jobs, jobsError, jobsRevision, onRequest, onShowRequests, onClose,
   onPlaySong,
   onOpenAlbum,
   onOpenArtist,
 }: CommandSearchProps) {
   const [history, setHistory] = useState(() => loadHistory(historyKey));
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchResults>({
     songs: [],
@@ -56,10 +64,6 @@ export function CommandSearch({
   });
   const [catalog, setCatalog] = useState<MusicReqSearchItem[]>([]);
   const [catalogError, setCatalogError] = useState("");
-  const pendingVisibility = useRef(new Map<string, number>());
-  const preferredJob = useRef(new Map<string, string>());
-  const [jobs, setJobs] = useState<MusicReqJob[]>([]);
-  const [jobsError, setJobsError] = useState(false);
   const [sending, setSending] = useState<Set<string>>(() => new Set());
   const [requestError, setRequestError] = useState("");
   const [searchRevision, setSearchRevision] = useState(0);
@@ -77,66 +81,20 @@ export function CommandSearch({
     if (term) updateHistory([term, ...history.filter(entry => normalize(entry) !== normalize(term))].slice(0, HISTORY_LIMIT));
   }
 
-  useEffect(() => {
-    if (!canRequest) return;
-    let active = true;
-    let pending = false;
-    let doneIds: Set<string> | null = null;
-    async function refresh() {
-      if (pending) return;
-      pending = true;
-      try {
-        const list = await api.musicReqJobs();
-        if (!active) return;
-        const done = new Set(list.filter(job => job.status === "done").map(job => job.jobId));
-        if (doneIds && [...done].some(id => !doneIds?.has(id))) {
-          setSearchRevision(revision => revision + 1);
-          onJobCompleted();
-        }
-        doneIds = done;
-        const received = new Set(list.map(job => job.jobId));
-        for (const [id, expires] of pendingVisibility.current) {
-          if (received.has(id) || expires < Date.now()) pendingVisibility.current.delete(id);
-        }
-        // The POST may be newer than the snapshot returned by GET.
-        const acceptedIds = new Set(pendingVisibility.current.keys());
-        setJobs(previous => [...previous.filter(job => acceptedIds.has(job.jobId)), ...list]);
-        setJobsError(false);
-      } catch {
-        if (active) setJobsError(true);
-      } finally { pending = false; }
-    }
-    void refresh();
-    const timer = window.setInterval(refresh, 2200);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [canRequest, onJobCompleted]);
-
   async function request(item: MusicReqSearchItem) {
-    if (sending.has(item.id)) return;
+    if (sending.has(requestKey(item))) return;
     remember();
     setRequestError("");
-    setSending(current => new Set(current).add(item.id));
+    setSending(current => new Set(current).add(requestKey(item)));
     try {
       const { type, title, artist, album, year, durationSec, coverUrl } = item;
-      const { jobId, status } = await api.musicReqRequest({ type, title, artist, album, year, durationSec, coverUrl });
-      if (!jobId) throw new Error("El servidor no devolvió un identificador para la solicitud.");
-      preferredJob.current.set(matchKey(item), jobId);
-      pendingVisibility.current.set(jobId, Date.now() + 20_000);
-      const state = Object.prototype.hasOwnProperty.call(JOB_LABELS, status) ? status as MusicReqJob["status"] : "searching";
-      setJobs(current => current.some(job => job.jobId === jobId) ? current : [{
-        jobId, title, artist, coverUrl, status: state, progress: 0, speedBytesSec: 0, etaSec: null,
-        errorMsg: null, retryCount: 0,
-      }, ...current]);
-      if (state === "done") {
-        setSearchRevision(revision => revision + 1);
-        onJobCompleted();
-      }
+      await onRequest({ type, title, artist, album, year, durationSec, coverUrl });
     } catch (error) {
       setRequestError(String(error));
     } finally {
       setSending(current => {
         const next = new Set(current);
-        next.delete(item.id);
+        next.delete(requestKey(item));
         return next;
       });
     }
@@ -169,8 +127,11 @@ export function CommandSearch({
     let active = true;
     const timer = setTimeout(async () => {
       const external = canRequest
-        ? api.musicReqSearch(q, "track").catch(() => null)
-        : Promise.resolve([]);
+        ? Promise.all([
+            api.musicReqSearch(q, "track").catch(() => null),
+            api.musicReqSearch(q, "album").catch(() => null),
+          ])
+        : Promise.resolve([[], []] as [MusicReqSearchItem[], MusicReqSearchItem[]]);
       const [remote, local] = await Promise.all([
         api.searchLibrary(q).catch(() => null),
         api.listDownloads().catch(() => []),
@@ -181,32 +142,34 @@ export function CommandSearch({
       const ids = new Set(downloaded.map(song => song.id));
       const songs = [...downloaded, ...(remote?.songs ?? []).filter(song => !ids.has(song.id))];
       setResults({ ...(remote ?? EMPTY_RESULTS), songs });
-      const items = await external;
+      const [tracks, albums] = await external;
       if (!active) return;
       const existing = new Set(songs.map(matchKey));
-      setCatalog(remote ? (items ?? []).filter(item => !item.inLibrary && !existing.has(matchKey(item))) : []);
+      const libraryAlbums = new Set((remote?.albums ?? []).map(album => matchKey({title: album.name, artist: album.artist})));
+      setCatalog(remote ? [
+        ...(tracks ?? []).filter(item => !item.inLibrary && !existing.has(matchKey(item))),
+        ...(albums ?? []).filter(item => !item.inLibrary && !libraryAlbums.has(matchKey(item))),
+      ] : []);
       if (!remote) setCatalogError("No se pudo verificar la biblioteca. Las copias offline siguen disponibles.");
-      else if (items === null) setCatalogError("No se pudo consultar el catálogo de solicitudes.");
+      else if (tracks === null || albums === null) setCatalogError("Parte del catálogo de solicitudes no está disponible.");
       setLoading(false);
     },180);
     return () => { active=false; clearTimeout(timer); };
-  }, [query, canRequest, searchRevision]);
+  }, [query, canRequest, searchRevision, jobsRevision]);
 
   const songsByKey = new Map(results.songs.map((song, index) => [matchKey(song), index]));
   const jobsByKey = new Map<string, MusicReqJob>();
   for (const job of jobs) {
-    const key = matchKey(job);
+    const key = requestKey(job);
     const existing = jobsByKey.get(key);
-    const preferred = preferredJob.current.get(key);
-    if (!existing || job.jobId === preferred ||
-        (existing.jobId !== preferred && ["done", "error"].includes(existing.status) && !["done", "error"].includes(job.status))) {
+    if (!existing || (["done", "error"].includes(existing.status) && !["done", "error"].includes(job.status))) {
       jobsByKey.set(key, job);
     }
   }
   const visibleJobs = [...jobsByKey.values()].sort((a, b) =>
     Number(["done", "error"].includes(a.status)) - Number(["done", "error"].includes(b.status))
   ).slice(0, 5);
-  const available = catalog.filter(item => !jobsByKey.has(matchKey(item)) || jobsByKey.get(matchKey(item))?.status === "error");
+  const available = catalog.filter(item => !jobsByKey.has(requestKey(item)) || jobsByKey.get(requestKey(item))?.status === "error");
   const hasResults =
     catalog.length > 0 || results.songs.length > 0 ||
     results.albums.length > 0 ||
@@ -318,16 +281,16 @@ export function CommandSearch({
                 <section className="space-y-1">
                   <h3 className="px-2 text-xs font-semibold text-white/50">Disponibles para descargar</h3>
                   {available.map(item => (
-                    <div key={item.id} className="flex items-center gap-3 rounded-xl bg-white/[0.04] px-3 py-2">
+                    <div key={requestKey(item)} className="flex items-center gap-3 rounded-xl bg-white/[0.04] px-3 py-2">
                       <Music2 className="h-4 w-4 shrink-0 text-white/40" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm">{item.title}</div>
-                        <div className="truncate text-xs text-white/55">{item.artist}</div>
+                        <div className="truncate text-xs text-white/55">{item.type === "album" ? "Álbum · " : ""}{item.artist}</div>
                       </div>
-                      <button type="button" disabled={sending.has(item.id)}
+                      <button type="button" disabled={sending.has(requestKey(item))}
                         onClick={() => void request(item)}
                         className="min-h-10 shrink-0 rounded-full bg-white/10 px-3 text-xs font-medium disabled:opacity-60">
-                        {sending.has(item.id) ? "Enviando…" : jobsByKey.get(matchKey(item))?.status === "error" ? "Reintentar" : "Solicitar"}
+                        {sending.has(requestKey(item)) ? "Enviando…" : jobsByKey.get(requestKey(item))?.status === "error" ? "Reintentar" : item.type === "album" ? "Pedir álbum" : "Solicitar"}
                       </button>
                     </div>
                   ))}
@@ -412,10 +375,12 @@ export function CommandSearch({
           )}
           {canRequest && visibleJobs.length > 0 && (
             <section aria-label="Solicitudes" className="mt-4 space-y-2 border-t border-white/10 px-2 pt-3">
-              <h3 className="text-xs font-semibold text-white/65">Solicitudes</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-white/65">Solicitudes</h3>
+                <button type="button" className="min-h-9 px-2 text-xs text-[rgb(var(--accent-rgb))]" onClick={onShowRequests}>Ver todas</button>
+              </div>
               {visibleJobs.map(job => {
-                const percent = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
-                const playable = songsByKey.get(matchKey(job));
+                const playable = job.type === "album" ? undefined : songsByKey.get(matchKey(job));
                 const label = job.status === "done" && playable !== undefined ? "En tu biblioteca" : JOB_LABELS[job.status] || "Solicitada";
                 return (
                   <div key={job.jobId} className="rounded-xl bg-white/[0.05] p-3 text-xs">
@@ -432,10 +397,13 @@ export function CommandSearch({
                         }}>Reproducir</button>
                       )}
                     </div>
-                    <p className={job.status === "error" ? "mt-1 text-rose-300" : "mt-1 text-white/65"}>
-                      {label}{job.status === "downloading" && ` · ${percent}%`}
-                    </p>
-                    {job.status === "downloading" && <progress aria-label={`Progreso de ${job.title}`} className="mt-1 h-1.5 w-full accent-[rgb(var(--accent-rgb))]" max={100} value={percent}/>}
+                    {job.status === "done" && playable === undefined && query.trim() && (
+                      <button type="button" className="mt-1 text-xs text-[rgb(var(--accent-rgb))]"
+                        onClick={() => setSearchRevision(value => value + 1)}>Actualizar biblioteca</button>
+                    )}
+                    {job.status === "downloading" ? <RequestProgress job={job}/> : (
+                      <p className={job.status === "error" ? "mt-1 text-rose-300" : "mt-1 text-white/65"}>{label}</p>
+                    )}
                     {job.status === "error" && job.errorMsg && <p className="mt-1 break-words text-rose-200/85">{job.errorMsg}</p>}
                   </div>
                 );
