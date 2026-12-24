@@ -2,6 +2,11 @@ name: Build Pulse Android
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      require_upload_key:
+        type: boolean
+        default: false
   push:
     tags: ["v*-android"]
 
@@ -10,6 +15,8 @@ permissions:
 
 jobs:
   build-android:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -137,6 +144,9 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pulse-upload.jks"
             echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ inputs.require_upload_key }}" = true ]; then
+            echo "::error::The release requires the Android upload keystore."
+            exit 1
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
@@ -240,3 +250,36 @@ jobs:
           path: |
             src-tauri/gen/android/app/build/outputs/apk/**/*.apk
             src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
+
+      - name: Verify and stage Android release packages
+        if: inputs.require_upload_key
+        run: |
+          VERSION=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          test "v$VERSION" = "$GITHUB_REF_NAME"
+          CODE=$(python3 -c 'import sys; a,b,c=map(int,sys.argv[1].split(".")); print(a*1000000+b*1000+c)' "$VERSION")
+          mapfile -t APKS < <(find src-tauri/gen/android/app/build/outputs/apk -name '*-signed.apk')
+          mapfile -t AABS < <(find src-tauri/gen/android/app/build/outputs/bundle -name '*.aab')
+          test "${#APKS[@]}" -eq 1
+          test "${#AABS[@]}" -eq 1
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n1)
+          BADGING=$("$AAPT" dump badging "${APKS[0]}")
+          printf '%s\n' "$BADGING" | grep -F "package: name='cl.pulse.app' versionCode='$CODE' versionName='$VERSION'"
+          JAR="$RUNNER_TEMP/bundletool-1.18.1.jar"
+          curl --fail --silent --show-error --location --retry 4 -o "$JAR" \
+            https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
+          java -jar "$JAR" validate --bundle="${AABS[0]}"
+          test "$(java -jar "$JAR" dump manifest --bundle="${AABS[0]}" --xpath=/manifest/@android:versionCode)" = "$CODE"
+          test "$(java -jar "$JAR" dump manifest --bundle="${AABS[0]}" --xpath=/manifest/@android:versionName)" = "$VERSION"
+          test "$(java -jar "$JAR" dump manifest --bundle="${AABS[0]}" --xpath=/manifest/@package)" = "cl.pulse.app"
+          echo "Verified APK and AAB: cl.pulse.app $VERSION (versionCode $CODE)"
+          mkdir -p android-release
+          cp "${APKS[0]}" "android-release/Pulse-${VERSION}-android-arm64.apk"
+          cp "${AABS[0]}" "android-release/Pulse-${VERSION}-android-arm64.aab"
+
+      - name: Upload Android release packages
+        if: inputs.require_upload_key
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pulse-android-release
+          if-no-files-found: error
+          path: android-release/*

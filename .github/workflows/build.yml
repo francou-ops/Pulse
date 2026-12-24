@@ -2,7 +2,7 @@ name: Build Pulse
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "!v*-android"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -117,9 +117,16 @@ jobs:
             src-tauri/target/release/bundle/appimage/*.AppImage.sig
             src-tauri/target/release/bundle/deb/*.deb
 
+  build-android:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/android.yml
+    with:
+      require_upload_key: true
+    secrets: inherit
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos-arm64, build-linux]
+    needs: [build-macos-arm64, build-linux, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -213,4 +220,6 @@ jobs:
             release-artifacts/Pulse-linux-x64/deb/*.deb
             release-artifacts/Pulse-linux-x64/appimage/*.AppImage
             release-artifacts/Pulse-linux-x64/appimage/*.AppImage.sig
+            release-artifacts/Pulse-android-release/*.apk
+            release-artifacts/Pulse-android-release/*.aab
             release-artifacts/latest.json

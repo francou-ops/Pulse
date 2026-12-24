@@ -3424,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "pulse"
-version = "0.3.27"
+version = "0.3.28"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
