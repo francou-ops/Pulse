@@ -97,7 +97,7 @@ export function MobileNowPlaying({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overscroll-contain overflow-x-hidden pulse-player-sheet ${closing ? "pulse-player-sheet-exit" : ""}`}
+      className={`tinta-expanded fixed inset-0 z-50 flex flex-col bg-[#0B0B0F] px-5 pt-6 pb-8 safe-bottom overflow-y-auto overscroll-contain overflow-x-hidden pulse-player-sheet ${closing ? "pulse-player-sheet-exit" : ""}`}
       onTouchStart={(e) => {
         if ((e.target as HTMLElement).closest("button, input, [role=slider], [role=region]")) return;
         e.currentTarget.dataset.swipeY = String(e.touches[0]?.clientY ?? 0);
@@ -183,7 +183,7 @@ export function MobileNowPlaying({
       )}
 
       {/* Large Cover */}
-      <div className="relative my-6 flex flex-1 items-center justify-center">
+      <div className="tinta-large-cover relative my-6 flex flex-1 items-center justify-center">
         {showLyrics ? (
           <LyricsOverlay embedded song={song} positionSecs={playback.positionSecs}
             onSeek={onSeek} onClose={onToggleLyrics} onAccent={onAccent}/>
@@ -291,7 +291,7 @@ export function MobileNowPlaying({
         <button
           type="button"
           onClick={onTogglePause}
-          className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-[#0B0B0F] shadow-xl active:scale-95 transition"
+          className="flex h-16 w-16 items-center justify-center rounded-full bg-[rgb(var(--accent-rgb))] text-[#151418] shadow-xl active:scale-95 transition"
         >
           {playback.isLoading ? (
             <Loader2 className="h-7 w-7 animate-spin" />

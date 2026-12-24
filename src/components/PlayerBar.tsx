@@ -197,7 +197,7 @@ export function PlayerBar({
   }
 
   return (
-    <footer className="relative z-30 flex h-[64px] md:h-[80px] shrink-0 items-center justify-between gap-2 md:gap-4 border-t border-white/[0.06] bg-[#111117]/92 px-3 md:px-4 backdrop-blur-2xl">
+    <footer className="tinta-dock relative z-30 flex h-[64px] md:h-[80px] shrink-0 items-center justify-between gap-2 md:gap-4 border-t border-white/[0.06] bg-[#111117]/92 px-3 md:px-4 backdrop-blur-2xl">
       {/* Subtle accent tint along top edge (also serves as mobile progress bar) */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-40 transition-colors duration-700"
@@ -219,7 +219,7 @@ export function PlayerBar({
 
       {/* Mobile Mini-Player (< 768px) */}
       <div
-        className="flex md:hidden w-full items-center gap-1.5 overflow-hidden rounded-2xl bg-[rgb(var(--accent-rgb)/.10)] px-1.5 py-1"
+        className="tinta-mini flex md:hidden w-full items-center gap-1.5 overflow-hidden rounded-2xl bg-[rgb(var(--accent-rgb)/.10)] px-1.5 py-1"
         onTouchStart={(e) => {
           const t = e.touches[0];
           if (!t) return;
@@ -327,7 +327,7 @@ export function PlayerBar({
           type="button"
           onClick={onNext}
           disabled={!song}
-          className="p-1.5 text-white/75 disabled:opacity-30"
+          className="hidden p-1.5 text-white/75 disabled:opacity-30"
         >
           <SkipForward className="h-[18px] w-[18px] fill-current" />
         </button>

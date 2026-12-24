@@ -89,7 +89,7 @@ export function ConnectModal({ self, output, relayConfigured, onSelect, onBringH
     finally { setBusy(null); }
   }
   const selected = peers.find(peer => peer.deviceId === output?.deviceId) ?? output;
-  const devices = [self, ...peers.filter(peer => peer.deviceId !== self.deviceId)];
+  const devices = [self, ...peers.filter(peer => peer.deviceId !== self.deviceId && peer.deviceId !== self.deviceId.replace(/^p2-/, ""))];
   const hasTrack = Boolean((selected ?? self).songId);
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/65 backdrop-blur-sm md:items-center md:p-6" onClick={onClose}>

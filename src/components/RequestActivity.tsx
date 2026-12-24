@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Disc3, Download, Music2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Disc3, Download, Music2, Trash2, X } from "lucide-react";
 import type { MusicReqJob } from "../types";
 import { formatDuration } from "../utils";
 
@@ -78,13 +78,16 @@ interface SheetProps {
   jobs: MusicReqJob[];
   offline: boolean;
   onRetry: (job: MusicReqJob) => Promise<unknown>;
+  onRemove: (id: string) => Promise<void>;
   onFind: (title: string) => void;
   onClose: () => void;
 }
 
-export function RequestActivity({ jobs, offline, onRetry, onFind, onClose }: SheetProps) {
+export function RequestActivity({ jobs, offline, onRetry, onRemove, onFind, onClose }: SheetProps) {
   const [filter, setFilter] = useState<"all" | "active" | "history">("all");
   const [retrying, setRetrying] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
@@ -101,6 +104,14 @@ export function RequestActivity({ jobs, offline, onRetry, onFind, onClose }: She
     try { await onRetry(job); }
     catch (cause) { setError(String(cause)); }
     finally { setRetrying(null); }
+  }
+
+  async function remove(id: string) {
+    setRemoving(id);
+    setError("");
+    try { await onRemove(id); setConfirm(null); }
+    catch (cause) { setError(String(cause)); }
+    finally { setRemoving(null); }
   }
 
   return (
@@ -146,6 +157,18 @@ export function RequestActivity({ jobs, offline, onRetry, onFind, onClose }: She
                 )}
                 {job.status === "done" && (
                   <button type="button" onClick={() => onFind(job.title)} className="min-h-9 rounded-lg bg-white/10 px-3">Buscar en biblioteca</button>
+                )}
+                {confirm === job.jobId ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-2">
+                    <span>{active(job) ? "¿Cancelar este pedido?" : "¿Quitar este pedido del historial?"}</span>
+                    <button type="button" disabled={removing !== null} onClick={() => void remove(job.jobId)}
+                      className="min-h-9 rounded-lg bg-rose-400/15 px-2.5 text-rose-200">Confirmar</button>
+                    <button type="button" disabled={removing !== null} onClick={() => setConfirm(null)} className="min-h-9 px-2">Volver</button>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setConfirm(job.jobId)} className="ml-1 inline-flex min-h-9 items-center gap-1.5 px-2 text-rose-200">
+                    <Trash2 size={14}/> {active(job) ? "Cancelar pedido" : "Quitar del historial"}
+                  </button>
                 )}
               </div>
             </details>

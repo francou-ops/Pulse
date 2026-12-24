@@ -50,16 +50,21 @@ pub async fn connect_device_name(app: tauri::AppHandle) -> Option<String> {
     {
         let _ = app;
         tokio::task::spawn_blocking(|| {
-            let mut cmd = if cfg!(target_os = "macos") {
-                let mut cmd = std::process::Command::new("/usr/sbin/scutil");
-                cmd.args(["--get", "ComputerName"]);
-                cmd
+            fn name(program: &str, args: &[&str]) -> Option<String> {
+                let output = std::process::Command::new(program)
+                    .args(args)
+                    .output()
+                    .ok()?;
+                let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+                (output.status.success() && !name.is_empty()).then_some(name)
+            }
+            if cfg!(target_os = "macos") {
+                name("/usr/sbin/scutil", &["--get", "ComputerName"])
+                    .or_else(|| name("/usr/sbin/scutil", &["--get", "LocalHostName"]))
+                    .or_else(|| name("/bin/hostname", &["-s"]))
             } else {
-                std::process::Command::new("hostname")
-            };
-            let output = cmd.output().ok()?;
-            let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-            (output.status.success() && !name.is_empty()).then_some(name)
+                name("hostnamectl", &["--pretty"]).or_else(|| name("hostname", &["-s"]))
+            }
         })
         .await
         .ok()
@@ -161,7 +166,10 @@ async fn apply_command(
     let state = app.state::<AppState>();
     let action = command["action"].as_str().unwrap_or_default();
     let value = command["value"].as_f64().filter(|v| v.is_finite());
-    let song_id = command["songId"].as_str().filter(|id| !id.is_empty());
+    let song_id = command["songId"]
+        .as_str()
+        .or_else(|| command["song_id"].as_str())
+        .filter(|id| !id.is_empty());
     if let Some(id) =
         song_id.filter(|_| matches!(action, "play" | "pause" | "transfer" | "transfer_paused"))
     {
@@ -210,6 +218,9 @@ async fn apply_command(
             paused,
         });
         return; // The heartbeat reports actual playback after decoding.
+    }
+    if matches!(action, "play" | "pause") && value.is_some() {
+        return;
     }
     let cmd = match action {
         "play" => AudioCommand::Resume,

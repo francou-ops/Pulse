@@ -178,12 +178,12 @@ export function CommandSearch({
   return (
     <div
       onClick={() => { remember(); onClose(); }}
-      className="fixed inset-0 z-40 flex items-start justify-center bg-black/65 pt-[10vh] px-4 backdrop-blur-sm animate-fade-in"
+      className="tinta-search fixed inset-0 z-40 flex items-start justify-center bg-black/65 pt-[10vh] px-4 backdrop-blur-sm animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         role="dialog" aria-modal="true" aria-label="Buscar"
-        className="w-full max-w-[600px] overflow-hidden rounded-2xl border border-white/10 bg-[#14141B]/95 shadow-2xl backdrop-blur-2xl"
+        className="tinta-search-panel w-full max-w-[600px] overflow-hidden rounded-2xl border border-white/10 bg-[#14141B]/95 shadow-2xl backdrop-blur-2xl"
       >
         <div className="flex items-center gap-3 border-b border-white/[0.06] px-4 py-3.5">
           {loading ? (

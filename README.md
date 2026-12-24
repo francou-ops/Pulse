@@ -30,7 +30,7 @@ Para el APK instalado fuera de Google Play, activa el modo desarrollador de Andr
 
 ## Cómo conectar Pulse
 
-1. Al abrir Pulse por primera vez, ingresa:
+1. Al abrir Pulse por primera vez, puedes probar **Buscar servidores en mi red**. Pulse verifica los servicios de audio anunciados por mDNS y el nombre local `navidrome.local`. Si tu servidor no se anuncia, ingresa la dirección manualmente:
    - **URL del servidor:** p. ej. `http://localhost:4533` o `https://navidrome.example.com`
    - **Usuario** y **Contraseña** de Navidrome / OpenSubsonic.
 2. *(Opcional)* Para habilitar la pestaña **Pedir**, ve a **Ajustes → Servicio music-req**, ingresa la URL de tu servicio (p. ej. `http://localhost:5056`) y una API key opcional (se guarda en el Llavero del sistema).

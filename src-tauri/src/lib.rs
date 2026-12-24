@@ -1,3 +1,4 @@
+mod server_discovery;
 mod connect;
 mod lan;
 #[cfg(target_os = "android")]
@@ -715,6 +716,7 @@ pub fn run() {
             get_config,
             restore_session,
             lan::discover_lan, lan::control_lan,
+            server_discovery::discover_music_servers,
             connect_server,
             logout,
             update_settings,

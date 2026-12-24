@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -66,6 +67,11 @@ import type {
   StreamingQuality,
 } from "./types";
 import { formatDuration, totalDurationLabel } from "./utils";
+
+function savedConnectName() {
+  const name = localStorage.getItem("pulse_connect_name")?.trim();
+  return name && !["Este equipo", "Este teléfono", "Android", "Pulse Desktop"].includes(name) ? name : null;
+}
 
 type ViewState =
   | { type: "home" }
@@ -148,12 +154,12 @@ export function App() {
   const [connectDeviceId] = useState<string>(() => {
     try {
       const existing = localStorage.getItem("pulse_connect_device_id");
-      if (existing) return existing;
-      const generated = `pulse-${Math.random().toString(36).slice(2, 10)}`;
+      if (existing) return existing.startsWith("p2-") ? existing : `p2-${existing}`;
+      const generated = `p2-pulse-${Math.random().toString(36).slice(2, 10)}`;
       localStorage.setItem("pulse_connect_device_id", generated);
       return generated;
     } catch {
-      return "pulse-device";
+      return `p2-pulse-${Math.random().toString(36).slice(2, 10)}`;
     }
   });
   const [toast, setToast] = useState<string | null>(null);
@@ -344,37 +350,43 @@ export function App() {
   }
 
   const androidDevice = /android/i.test(navigator.userAgent);
-  const [deviceName, setDeviceName] = useState(() => localStorage.getItem("pulse_connect_name") ||
-    (/android/i.test(navigator.userAgent) ? "Este teléfono" : "Este equipo"));
+  const [deviceName, setDeviceName] = useState(() => savedConnectName() || (/android/i.test(navigator.userAgent) ? "Este teléfono" : "Este equipo"));
   const [remoteOutput, setRemoteOutput] = useState<ConnectDevice | null>(null);
   const [receiver, setReceiver] = useState<{id: string; name: string} | null>(null);
   useEffect(() => {
-    const rename = () => setDeviceName(localStorage.getItem("pulse_connect_name") || deviceName);
+    const rename = () => setDeviceName(savedConnectName() || deviceName);
     window.addEventListener("pulse-device-renamed", rename);
     return () => window.removeEventListener("pulse-device-renamed", rename);
   }, [deviceName]);
 
   const outputId = remoteOutput?.deviceId;
+  const [resumePeer, setResumePeer] = useState<ConnectDevice | null>(null);
   useEffect(() => {
-    if (!outputId) return;
+    setResumePeer(null);
+    if (!connection?.connected || !config?.musicReqUrl?.trim()) return;
     let active = true;
     let pending = false;
     let misses = 0;
-    const timer = window.setInterval(async () => {
+    async function refreshPeers() {
       if (pending) return;
       pending = true;
       try {
         const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
         if (!active) return;
+        const other = peers.filter(d => d.deviceId !== connectDeviceId && d.deviceId !== connectDeviceId.replace(/^p2-/, "") && d.songId && d.updatedAt);
+        setResumePeer(other.sort((a,b) => Number(Boolean(b.isPlaying)) - Number(Boolean(a.isPlaying)) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null);
+        if (!outputId) return;
         const peer = peers.find(d => d.deviceId === outputId);
         if (peer) { misses = 0; setRemoteOutput(peer); }
         else if (++misses >= 3) setRemoteOutput(null);
       } catch {
         // Keep the last confirmed destination during temporary network errors.
       } finally { pending = false; }
-    }, 2500);
+    }
+    void refreshPeers();
+    const timer = window.setInterval(refreshPeers, 3500);
     return () => { active = false; window.clearInterval(timer); };
-  }, [outputId]);
+  }, [outputId, connectDeviceId, connection?.connected, config?.musicReqUrl]);
 
   async function startAt(songId: string, position: number, paused: boolean) {
     const song = await api.getSong(songId);
@@ -418,19 +430,21 @@ export function App() {
     if (!source.songId) return;
     const previousUpdate = device.updatedAt ?? 0;
     const position = currentPosition(source);
+    if (!device.deviceId.startsWith("p2-")) {
+      throw new Error(`${device.deviceName} necesita Pulse 0.3.27 o posterior. Actualízalo y vuelve a abrir Pulse.`);
+    }
     const transfer = {
-      targetDeviceId: device.deviceId, action: source.isPlaying ? "play" : "pause",
-      songId: source.songId, value: position,
+      targetDeviceId: device.deviceId, songId: source.songId, value: position,
     };
     const queueIds = source.deviceId === connectDeviceId
       ? local.queue.slice(local.queueIndex + 1, local.queueIndex + 13).map(song => song.id)
       : [];
     try {
-      await api.connectSendCommand(queueIds.length ? {...transfer, queueIds} : transfer);
+      await api.connectSendCommand({...transfer, action: source.isPlaying ? "transfer" : "transfer_paused", ...(queueIds.length ? {queueIds} : {})});
     } catch (error) {
-      if (!queueIds.length || !String(error).includes("HTTP 400")) throw error;
-      // Older music-req schemas may reject extra fields.
-      await api.connectSendCommand(transfer);
+      if (!String(error).includes("HTTP 400")) throw error;
+      // Older relays accept play/pause. The receiver needs songId and value to load a track.
+      await api.connectSendCommand({...transfer, action: source.isPlaying ? "play" : "pause"});
     }
     for (let attempt = 0; attempt < 24; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 750));
@@ -447,7 +461,7 @@ export function App() {
       }
       return;
     }
-    throw new Error("El destino no confirmó el cambio. Comprueba que ambos tengan la misma versión de Pulse y que music-req entregue la canción y la posición.");
+    throw new Error("El destino no confirmó la canción y la posición. Se mantuvo la salida anterior. Comprueba que music-req reenvíe songId y value.");
   }
 
   const localOutput: ConnectDevice = {
@@ -458,7 +472,7 @@ export function App() {
   useEffect(() => {
     let active = true;
     void invoke<string | null>("connect_device_name").then(name => {
-      if (active && name && !localStorage.getItem("pulse_connect_name")) setDeviceName(name);
+      if (active && name && !savedConnectName()) setDeviceName(name);
     }).catch(() => {});
     return () => { active = false; };
   }, []);
@@ -1102,7 +1116,7 @@ export function App() {
   ];
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#0B0B0F] text-white overflow-hidden">
+    <div className="tinta-app flex h-full w-full flex-col bg-[#0B0B0F] text-white overflow-hidden">
       <div className="relative flex flex-1 overflow-hidden">
         {/* Sidebar (desktop) */}
         <aside
@@ -1228,15 +1242,18 @@ export function App() {
         </aside>
 
         {/* Main Content Area */}
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-[#0B0B0F]">
+        <main className="tinta-main relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-[#0B0B0F]">
           <div className="dynamic-glow pointer-events-none absolute inset-x-0 top-0 h-[340px]" />
 
           {/* Top Bar */}
           <header
             data-tauri-drag-region
-            className="relative z-10 flex h-12 shrink-0 items-center justify-between px-6"
+            className="tinta-top relative z-10 flex h-12 shrink-0 items-center justify-between px-6"
           >
             <div className="flex items-center gap-1.5">
+              <span className="mr-2 flex items-center gap-2 text-xl font-bold tracking-tight md:hidden">
+                <Activity size={22} className="text-[rgb(var(--accent-rgb))]" aria-hidden="true"/> Pulse
+              </span>
               {(history.length > 0 || forwardHistory.length > 0) && (
                 <>
                   <button
@@ -1259,6 +1276,8 @@ export function App() {
               )}
             </div>
             <div className="flex items-center gap-2">
+              <button type="button" aria-label="Ajustes" onClick={() => setShowSettings(true)}
+                className="grid h-11 w-11 place-items-center rounded-full md:hidden"><MoreHorizontal size={22}/></button>
               {availableUpdate && (
                 <button
                   type="button"
@@ -1278,7 +1297,7 @@ export function App() {
           </header>
 
           {/* Scrollable View Body */}
-          <div className="relative z-10 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 md:px-7 pb-8">
+          <div className="tinta-body relative z-10 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 md:px-7 pb-8">
             {viewError && (
               <div className="mb-5 rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-200">
                 {viewError}
@@ -1299,22 +1318,60 @@ export function App() {
                         Tu música en alta fidelidad desde {connection.serverUrl}
                       </p>
                     </div>
-                    <div className="space-y-3 md:hidden">
+                    <div className="tinta-resume grid gap-3 md:max-w-3xl md:grid-cols-2">
                       {playerState.currentSong && (
-                        <button type="button" onClick={() => setShowMobileNowPlaying(true)}
-                          className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-[rgb(var(--accent-rgb)/.10)] p-2.5 text-left">
+                        <button type="button" onClick={() => {
+                            if (window.matchMedia("(min-width: 768px)").matches) {
+                              if (!playerState.isPlaying) toggleActivePlayback();
+                            } else setShowMobileNowPlaying(true);
+                          }}
+                          className="tinta-continue flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-[rgb(var(--accent-rgb)/.10)] p-2.5 text-left">
                           <CoverArt coverId={playerState.currentSong.coverArt} alt="" size={96}
                             rounded="rounded-lg" className="h-11 w-11 shrink-0"/>
                           <span className="min-w-0 flex-1">
                             <strong className="block truncate text-sm">Continuar desde {formatDuration(playerState.positionSecs)}</strong>
                             <span className="block truncate text-xs text-white/55">{playerState.currentSong.title} · {playerState.currentSong.artist}</span>
                           </span>
-                          <ChevronRight size={16} className="shrink-0 text-white/50"/>
+                          <Play size={16} className="shrink-0 text-white/60"/>
+                        </button>
+                      )}
+                      {resumePeer && resumePeer.deviceId !== outputId && (
+                        <button type="button" onClick={async () => {
+                          try { await bringHere(resumePeer); }
+                          catch (error) { showToast(String(error)); }
+                        }} className="tinta-continue flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/[.04] p-2.5 text-left">
+                          <CoverArt coverId={resumePeer.coverArt} alt="" size={96} rounded="rounded-lg" className="h-11 w-11 shrink-0"/>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block truncate text-sm">Continuar desde {resumePeer.deviceName}</strong>
+                            <span className="block truncate text-xs text-white/55">{resumePeer.title} · {formatDuration(currentPosition(resumePeer))}</span>
+                          </span>
+                          <Play size={16} className="shrink-0 text-white/60"/>
                         </button>
                       )}
                       {canRequest && <RequestStack jobs={requestActivity.jobs} onOpen={() => setShowRequests(true)}/>}
                     </div>
 
+                    {home && (
+                      <section className="md:hidden">
+                        <div className="mb-3 flex items-center justify-between">
+                          <h2 className="text-lg font-semibold">Álbumes</h2>
+                          <button type="button" onClick={() => navigate({type:"albums"})}
+                            className="min-h-10 text-xs font-medium text-[rgb(var(--accent-rgb))]">Ver todos</button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          {[...new Map([...home.recent, ...home.newest, ...home.frequent].map(album => [album.id, album])).values()].slice(0, 8).map(album => (
+                            <button key={album.id} type="button" onClick={() => navigate({type:"album",id:album.id})}
+                              className="min-w-0 text-left">
+                              <CoverArt coverId={album.coverArt} alt="" size={260}
+                                rounded="rounded-[10px]" className="aspect-square w-full"/>
+                              <strong className="mt-1.5 block truncate text-sm">{album.name}</strong>
+                              <span className="block truncate text-xs text-white/55">{album.artist}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                    <div className="hidden space-y-9 md:block">
                     {home && home.recent.length > 0 && (
                       <AlbumSection
                         title="Escuchados recientemente"
@@ -1342,6 +1399,7 @@ export function App() {
                         onOpenMenu={openAlbumMenu}
                       />
                     )}
+                    </div>
                   </div>
                 )}
 
@@ -1917,17 +1975,19 @@ export function App() {
       )}
       {progress && <div role="status" className="truncate bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
       {/* Mobile Bottom Tab Bar (< 768px) */}
-      <nav className="safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
+      <nav className="tinta-tabs safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
         {[
           { id: "home", label: "Inicio", icon: Home, onClick: () => navigate({ type: "home" }) },
           { id: "search", label: "Buscar", icon: Search, onClick: () => setShowSearch(true) },
-          { id: "playlists", label: "Tu biblioteca", icon: ListMusic, onClick: () => navigate({type:"playlists"}) },
+          { id: "playlists", label: "Biblioteca", icon: ListMusic, onClick: () => navigate({type:"playlists"}) },
+          { id: "downloads", label: "Descargas", icon: Download, onClick: () => navigate({type:"downloads"}) },
         ].map((tab) => {
           const Icon = tab.icon;
           const active =
             (tab.id === "home" && !showSearch && view.type === "home") ||
             (tab.id === "search" && (showSearch || view.type === "request")) ||
-            (tab.id === "playlists" && !showSearch && !["home","request"].includes(view.type));
+            (tab.id === "downloads" && !showSearch && view.type === "downloads") ||
+            (tab.id === "playlists" && !showSearch && !["home","request","downloads"].includes(view.type));
           return (
             <button
               key={tab.id}
@@ -1967,7 +2027,7 @@ export function App() {
 
       {showRequests && (
         <RequestActivity jobs={requestActivity.jobs} offline={requestActivity.offline}
-          onRetry={requestActivity.retry} onClose={() => setShowRequests(false)}
+          onRetry={requestActivity.retry} onRemove={requestActivity.remove} onClose={() => setShowRequests(false)}
           onFind={title => { setShowRequests(false); setSearchPreset(title); setShowSearch(true); }}/>
       )}
 

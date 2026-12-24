@@ -19,6 +19,7 @@ export function useMusicRequests(scope: string, enabled: boolean, onCompleted: (
   const [offline, setOffline] = useState(false);
   const [revision, setRevision] = useState(0);
   const metadata = useRef<SavedRequests>({});
+  const recentlyRemoved = useRef(new Set<string>());
   const pending = useRef(new Map<string, MusicReqJob>());
   const activeScope = useRef(scope);
   const inFlight = useRef(new Set<string>());
@@ -28,6 +29,7 @@ export function useMusicRequests(scope: string, enabled: boolean, onCompleted: (
     activeScope.current = scope;
     metadata.current = enabled ? readRequests(storageKey) : {};
     pending.current.clear();
+    recentlyRemoved.current.clear();
     inFlight.current.clear();
     setJobs([]);
     setOffline(false);
@@ -40,7 +42,7 @@ export function useMusicRequests(scope: string, enabled: boolean, onCompleted: (
       if (polling) return;
       polling = true;
       try {
-        const list = await api.musicReqJobs();
+        const list = (await api.musicReqJobs()).filter(job => !recentlyRemoved.current.has(job.jobId));
         if (!active) return;
         for (const job of list) pending.current.delete(job.jobId);
         const merged = list.map(job => ({...job, type: job.type ?? metadata.current[job.jobId]?.type}));
@@ -95,5 +97,14 @@ export function useMusicRequests(scope: string, enabled: boolean, onCompleted: (
       coverUrl: job.coverUrl, durationSec: 0, year: null});
   };
 
-  return { jobs, offline, revision, submit, retry };
+  const remove = async (jobId: string) => {
+    await api.musicReqDeleteJob(jobId);
+    if (activeScope.current !== scope) return;
+    recentlyRemoved.current.add(jobId);
+    pending.current.delete(jobId);
+    delete metadata.current[jobId];
+    try { localStorage.setItem(storageKey, JSON.stringify(metadata.current)); } catch {}
+    setJobs(current => current.filter(job => job.jobId !== jobId));
+  };
+  return { jobs, offline, revision, submit, retry, remove };
 }
