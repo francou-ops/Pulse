@@ -4,6 +4,8 @@ import android.app.*
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Permission
 import app.tauri.annotation.PermissionCallback
 import android.content.Intent
@@ -49,6 +51,15 @@ class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
     override fun load(webView: WebView) {
         host.runOnUiThread {
             val activity = host as? ComponentActivity ?: return@runOnUiThread
+            val content = activity.findViewById<android.view.View>(android.R.id.content)
+            ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+                val safe = insets.getInsets(
+                    WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(safe.left, safe.top, safe.right, view.paddingBottom)
+                insets
+            }
+            ViewCompat.requestApplyInsets(content)
             activity.onBackPressedDispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     webView.evaluateJavascript("window.dispatchEvent(new Event('pulse-android-back'))", null)

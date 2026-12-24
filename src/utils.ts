@@ -21,6 +21,12 @@ export function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
+export function formatTransferRate(bytesPerSecond: number): string {
+  const megabytes = bytesPerSecond >= 1_000_000;
+  const rate = bytesPerSecond / (megabytes ? 1_000_000 : 1_000);
+  return `${new Intl.NumberFormat("es-CL", { maximumFractionDigits: 2 }).format(rate)} ${megabytes ? "MB/s" : "KB/s"}`;
+}
+
 export function formatAudioBadge(
   song: Song | null,
   qualityLabel?: string

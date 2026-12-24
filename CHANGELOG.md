@@ -2,6 +2,14 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.30]
+
+- Android adapta el margen superior a la barra de estado y al recorte de cada pantalla.
+- Álbumes permite marcar varios elementos, un género o toda la biblioteca para reproducir a continuación, añadir a favoritos o descargar.
+- Descargas informa el progreso, la velocidad y el tiempo estimado de la pista activa cuando el servidor indica el tamaño. Solicitudes alterna entre KB/s y MB/s.
+- Las portadas fuera de pantalla se cargan al acercarse al listado visible.
+- Android usa el código de versión 3030.
+
 ## [v0.3.29]
 
 - Inicio de Android mantiene las tarjetas dentro de sus márgenes con nombres largos. El reproductor expandido usa un fondo opaco con el color de acento de la portada.

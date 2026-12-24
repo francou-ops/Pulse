@@ -2,7 +2,7 @@ import { RemoteCover } from "./RemoteCover";
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import type { MusicReqJob } from "../types";
-import { formatDuration } from "../utils";
+import { formatDuration, formatTransferRate } from "../utils";
 
 const labels: Record<MusicReqJob["status"], string> = {
   queued: "En espera", searching: "Buscando", downloading: "Descargando",
@@ -13,7 +13,6 @@ const active = (job: MusicReqJob) => order[job.status] < order.error;
 
 export function RequestProgress({ job }: { job: MusicReqJob }) {
   const percent = Math.round(Math.min(100, Math.max(0, job.progress || 0)));
-  const format = new Intl.NumberFormat("es-CL", { maximumFractionDigits: 2 });
   return (
     <div className="mt-1.5 text-xs text-white/60">
       <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 tabular-nums">
@@ -22,7 +21,7 @@ export function RequestProgress({ job }: { job: MusicReqJob }) {
         </span>
         {job.status === "downloading" && (
           <span className="flex flex-wrap gap-x-2">
-            {job.speedBytesSec > 0 && <span>{format.format(job.speedBytesSec / 1_000_000)} MB/s</span>}
+            {job.speedBytesSec > 0 && <span>{formatTransferRate(job.speedBytesSec)}</span>}
             {typeof job.etaSec === "number" && job.etaSec > 0 && <span>~{formatDuration(job.etaSec)} restantes</span>}
           </span>
         )}

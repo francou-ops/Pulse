@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Disc3 } from "lucide-react";
 import { fetchCoverArt } from "../api";
 
@@ -9,6 +9,7 @@ interface CoverArtProps {
   className?: string;
   onAccent?: (rgb: string) => void;
   rounded?: string;
+  defer?: boolean;
 }
 
 export function CoverArt({
@@ -18,33 +19,52 @@ export function CoverArt({
   className = "",
   onAccent,
   rounded = "rounded-xl",
+  defer = false,
 }: CoverArtProps) {
-  const [src, setSrc] = useState<string | null>(null);
+  const [image, setImage] = useState<{id: string; size: number; url: string} | null>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    if (!coverId) {
-      setSrc(null);
+    if (!defer || visible || !container.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
       return;
     }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, {rootMargin: "160px"});
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, [defer, visible]);
+
+  const src = image && image.id === coverId && image.size === size ? image.url : null;
+
+  useEffect(() => {
+    if (!coverId || (defer && !visible)) return;
+    let active = true;
     fetchCoverArt(coverId, size)
       .then((payload) => {
         if (!active) return;
-        setSrc(payload.dataUrl);
+        setImage({id: coverId, size, url: payload.dataUrl});
         if (onAccent && payload.accentRgb) {
           onAccent(payload.accentRgb);
         }
       })
       .catch(() => {
-        if (active) setSrc(null);
+        if (active) setImage(null);
       });
     return () => {
       active = false;
     };
-  }, [coverId, size, onAccent]);
+  }, [coverId, size, onAccent, defer, visible]);
 
   return (
     <div
+      ref={container}
       className={`relative overflow-hidden bg-[#1C1C26] ${rounded} ${className}`}
     >
       {src ? (

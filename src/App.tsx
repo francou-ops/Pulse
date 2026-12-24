@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useState } from "react";
+import { useRef, useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -66,7 +66,7 @@ import type {
   StarredData,
   StreamingQuality,
 } from "./types";
-import { formatDuration, totalDurationLabel } from "./utils";
+import { formatBytes, formatDuration, formatTransferRate, totalDurationLabel } from "./utils";
 
 function savedConnectName() {
   const name = localStorage.getItem("pulse_connect_name")?.trim();
@@ -296,15 +296,24 @@ export function App() {
   const latest = useRef(playback);
   latest.current = playback;
   const [albumGenre, setAlbumGenre] = useState("");
+  const [selectedAlbums, setSelectedAlbums] = useState<Set<string> | null>(null);
+  const [albumBatchBusy, setAlbumBatchBusy] = useState(false);
+  const visibleAlbums = useMemo(() => albums.filter(album =>
+    !albumGenre || album.genre?.trim() === albumGenre), [albums, albumGenre]);
+  const visibleSelectedCount = selectedAlbums ? visibleAlbums.filter(album => selectedAlbums.has(album.id)).length : 0;
+  useEffect(() => { if (view.type !== "albums") setSelectedAlbums(null); }, [view.type]);
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState(new Map<string,string | null>());
-  const albumCounts = new Map<string,number>();
-  for (const id of saved.values()) if (id) albumCounts.set(id,(albumCounts.get(id) || 0)+1);
+  const albumCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const id of saved.values()) if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+    return counts;
+  }, [saved]);
   const [progress, setProgress] = useState("");
   const sessionId = useRef(0);
   const tail = useRef(Promise.resolve());
   const count = useRef(0);
-  const started = useRef(0);
+  const activeDownload = useRef<{song: Song; startedAt: number} | null>(null);
   useEffect(() => {
     if (!connection?.connected) return;
     let active = true;
@@ -315,30 +324,39 @@ export function App() {
     };
     refreshDownloads();
     window.addEventListener("downloads-changed", refreshDownloads);
-    const stop = listen<[string,number,number|null]>("download-progress", ({payload:[,bytes,total]}) => {
-      const speed = bytes / Math.max(.1,(Date.now()-started.current)/1000);
-      const remaining = total && speed ? Math.ceil((total-bytes)/speed) : null;
-      setProgress(count.current+" en cola · "+(total ? Math.floor(100*bytes/total)+"%" : (bytes/1048576).toFixed(1)+" MB")
-        +" · "+Math.round(speed/1024)+" KB/s"+(remaining === null ? "" : " · "+remaining+" s"));
+    const stop = listen<[string, number, number | null]>("download-progress", ({payload: [id, bytes, total]}) => {
+      const task = activeDownload.current;
+      if (!active || !task || task.song.id !== id) return;
+      const speed = bytes / Math.max(.1, (performance.now() - task.startedAt) / 1000);
+      const remaining = total && speed > 0 ? Math.ceil(Math.max(0, total - bytes) / speed) : null;
+      const amount = total ? `${Math.min(100, Math.floor(100 * bytes / total))}%` : formatBytes(bytes);
+      setProgress([`${count.current} pendientes`, task.song.title, amount, formatTransferRate(speed),
+        remaining === null ? "Tiempo sin estimar" : remaining ? `~${formatDuration(remaining)} para esta pista` : "Guardando…"
+      ].join(" · "));
     });
     return () => {
       active = false;
       window.removeEventListener("downloads-changed", refreshDownloads);
       void stop.then(f => f());
     };
-  }, [connection?.connected, view.type]);
+  }, [connection?.connected, connection?.serverUrl, connection?.username]);
   function download(song: Song, quality: Parameters<typeof api.downloadSong>[1]) {
     const session = sessionId.current;
     count.current++;
     const job = tail.current.then(async () => {
       if (session !== sessionId.current) throw Error("Sesión finalizada");
-      started.current = Date.now();
-      setProgress(count.current+" en cola · "+song.title);
+      activeDownload.current = {song, startedAt: performance.now()};
+      setProgress(`${count.current} pendientes · ${song.title} · Conectando…`);
       await api.downloadSong(song,quality);
       if (session !== sessionId.current) return;
       setSaved(old => new Map(old).set(song.id,song.albumId));
-      window.dispatchEvent(new Event("downloads-changed"));
-    }).finally(() => { if (--count.current === 0) setProgress(""); });
+    }).finally(() => {
+      activeDownload.current = null;
+      if (--count.current === 0) {
+        setProgress("");
+        window.dispatchEvent(new Event("downloads-changed"));
+      }
+    });
     tail.current = job.catch(() => {});
     return job;
   }
@@ -842,39 +860,73 @@ export function App() {
     }
   }
 
-  async function handleToggleStarAlbum(album: Album) {
-    const nextStar = !album.starred;
+  async function handleToggleStarAlbum(album: Album, nextStar = !album.starred, notify = true) {
     try {
       await api.toggleStar(album.id, "album", nextStar);
       setAlbums((prev) =>
         prev.map((a) => (a.id === album.id ? { ...a, starred: nextStar } : a))
       );
-      if (albumDetail && albumDetail.album.id === album.id) {
-        setAlbumDetail({
-          ...albumDetail,
-          album: { ...albumDetail.album, starred: nextStar },
-        });
-      }
-      if (artistDetail) {
-        setArtistDetail({
-          ...artistDetail,
-          albums: artistDetail.albums.map((a) =>
-            a.id === album.id ? { ...a, starred: nextStar } : a
-          ),
-        });
-      }
-      if (home) {
-        const upd = (list: Album[]) =>
-          list.map((a) => (a.id === album.id ? { ...a, starred: nextStar } : a));
-        setHome({
-          recent: upd(home.recent),
-          newest: upd(home.newest),
-          frequent: upd(home.frequent),
-        });
-      }
-      showToast(nextStar ? "Álbum añadido a favoritos" : "Álbum quitado de favoritos");
-    } catch {
+      setAlbumDetail(detail => detail?.album.id === album.id
+        ? {...detail, album: {...detail.album, starred: nextStar}} : detail);
+      setArtistDetail(detail => detail && {...detail, albums: detail.albums.map(a =>
+        a.id === album.id ? {...a, starred: nextStar} : a)});
+      const update = (items: Album[]) => items.map(a => a.id === album.id ? {...a, starred: nextStar} : a);
+      setHome(data => data && {recent: update(data.recent), newest: update(data.newest), frequent: update(data.frequent)});
+      if (notify) showToast(nextStar ? "Álbum añadido a favoritos" : "Álbum quitado de favoritos");
+    } catch (error) {
+      if (!notify) throw error;
       showToast("Error actualizando favoritos");
+    }
+  }
+
+  async function applyAlbumBatch(action: "next" | "favorite" | "download") {
+    if (!selectedAlbums?.size || albumBatchBusy) return;
+    if (action === "next" && remoteOutput) {
+      showToast("La cola se edita en el dispositivo de salida.");
+      return;
+    }
+    const selection = albums.filter(album => selectedAlbums.has(album.id));
+    const session = sessionId.current;
+    setAlbumBatchBusy(true);
+    let failures = 0;
+    let completed = 0;
+    const queue: Song[] = [];
+    const seen = new Set<string>();
+    try {
+      for (const album of selection) {
+        if (session !== sessionId.current) return;
+        try {
+          if (action === "favorite") {
+            if (!album.starred) await handleToggleStarAlbum(album, true, false);
+            completed++;
+            continue;
+          }
+          const songs = (await resolveAlbumSongs(album)).filter(song => {
+            if (seen.has(song.id)) return false;
+            seen.add(song.id);
+            return true;
+          });
+          if (session !== sessionId.current) return;
+          if (action === "next") queue.push(...songs);
+          else {
+            const results = await Promise.allSettled(songs.map(song => download(song, config?.downloadQuality)));
+            completed += results.filter(result => result.status === "fulfilled").length;
+            failures += results.filter(result => result.status === "rejected").length;
+          }
+        } catch {
+          failures++;
+        }
+      }
+      if (session !== sessionId.current) return;
+      if (action === "next" && queue.length) await api.playNextSongs(queue);
+      const result = action === "next" ? `${queue.length} canciones a continuación` :
+        action === "favorite" ? `${completed} álbumes en favoritos` : `${completed} canciones descargadas`;
+      showToast(failures ? `${result} · ${failures} errores` : result);
+      if (!failures) setSelectedAlbums(null);
+    } catch (error) {
+      showToast(String(error));
+    } finally {
+      setAlbumBatchBusy(false);
     }
   }
 
@@ -1457,17 +1509,56 @@ export function App() {
                     <h1 className="text-3xl font-bold tracking-tight text-white">
                       Álbumes
                     </h1>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <button type="button" disabled={albumBatchBusy || !albums.length}
+                        onClick={() => setSelectedAlbums(selectedAlbums ? null : new Set())}
+                        className="min-h-10 rounded-full bg-white/10 px-4">
+                        {selectedAlbums ? "Salir de selección" : "Seleccionar"}
+                      </button>
+                      {selectedAlbums && <>
+                        <button type="button" disabled={albumBatchBusy || !visibleAlbums.length}
+                          className="min-h-10 rounded-full bg-white/10 px-4" onClick={() => {
+                            const next = new Set(selectedAlbums);
+                            const clear = visibleSelectedCount === visibleAlbums.length;
+                            for (const album of visibleAlbums) {
+                              if (clear) next.delete(album.id);
+                              else next.add(album.id);
+                            }
+                            setSelectedAlbums(next);
+                          }}>
+                          {visibleSelectedCount === visibleAlbums.length && visibleAlbums.length > 0
+                            ? "Deseleccionar visibles" : albumGenre ? "Seleccionar género" : "Seleccionar todos"}
+                        </button>
+                        <span aria-live="polite" className="text-white/60">{selectedAlbums.size} seleccionados</span>
+                      </>}
+                    </div>
+                    {selectedAlbums && <div className="flex flex-wrap gap-2 text-sm">
+                      {([["next", "Reproducir siguiente"], ["favorite", "Añadir a favoritos"], ["download", "Descargar"]] as const)
+                        .map(([action, label]) => <button type="button" key={action}
+                          disabled={albumBatchBusy || !selectedAlbums.size}
+                          className="min-h-10 rounded-full bg-white/10 px-4 disabled:opacity-40"
+                          onClick={() => void applyAlbumBatch(action)}>{label}</button>)}
+                      {albumBatchBusy && <span role="status" className="self-center text-white/60">Procesando álbumes…</span>}
+                    </div>}
                     <div className="flex flex-wrap gap-2">
                       {["", ...new Set(albums.map(a => a.genre?.trim() || "").filter(Boolean).sort())].map(g =>
                         <button key={g} aria-pressed={g === albumGenre} onClick={() => setAlbumGenre(g)}
                           className="rounded-full bg-white/10 px-4 py-2 text-xs aria-pressed:bg-white aria-pressed:text-black">{g || "Todos"}</button>)}
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-                      {albums.filter(a => !albumGenre || a.genre?.trim() === albumGenre).map((album) => (
+                      {visibleAlbums.map((album) => (
                         <AlbumCard
                           key={album.id}
                           downloaded={album.songCount>0 && albumCounts.get(album.id) === album.songCount}
                           album={album}
+                          selected={selectedAlbums?.has(album.id)}
+                          onSelect={selectedAlbums ? () => {
+                            if (albumBatchBusy) return;
+                            const next = new Set(selectedAlbums);
+                            if (next.has(album.id)) next.delete(album.id);
+                            else next.add(album.id);
+                            setSelectedAlbums(next);
+                          } : undefined}
                           onOpen={() =>
                             navigate({ type: "album", id: album.id })
                           }
@@ -2025,7 +2116,7 @@ export function App() {
           <MonitorSpeaker size={14} /> Salida en {remoteOutput?.deviceName ?? receiver?.name}
         </button>
       )}
-      {progress && <div role="status" className="truncate bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
+      {progress && <div role="status" className="shrink-0 break-words bg-zinc-900 px-4 py-2 text-xs text-emerald-300">{progress}</div>}
       {/* Mobile Bottom Tab Bar (< 768px) */}
       <nav className="tinta-tabs safe-bottom flex md:hidden shrink-0 items-center justify-around border-t border-white/[0.06] bg-[#0F0F15]/95 px-2 pt-1.5 pb-2 backdrop-blur-2xl">
         {[
@@ -2189,17 +2280,32 @@ function AlbumSection({
 }
 
 function AlbumCard({
-  downloaded, album,
+  downloaded, album, selected, onSelect,
   onOpen,
   onPlay,
   onOpenMenu,
 }: {
   downloaded?: boolean;
+  selected?: boolean;
+  onSelect?: () => void;
   album: Album;
   onOpen: () => void;
   onPlay: () => void;
   onOpenMenu: (album: Album, x: number, y: number) => void;
 }) {
+  if (onSelect) return (
+    <button type="button" onClick={onSelect} aria-pressed={selected}
+      className="min-w-0 rounded-2xl border border-transparent p-2 text-left aria-pressed:border-[rgb(var(--accent-rgb))] aria-pressed:bg-white/10">
+      <span className="relative block aspect-square">
+        <CoverArt defer coverId={album.coverArt} alt="" size={260} rounded="rounded-xl" className="h-full w-full" />
+        <span aria-hidden="true" className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-full border border-white/70 bg-black/70">
+          {selected ? "✓" : ""}
+        </span>
+      </span>
+      <span className="mt-2 block truncate text-sm font-medium">{album.name}</span>
+      <span className="block truncate text-xs text-white/55">{album.artist}</span>
+    </button>
+  );
   return (
     <div
       onClick={onOpen}
@@ -2211,6 +2317,7 @@ function AlbumCard({
     >
       <div className="relative aspect-square w-full overflow-hidden rounded-xl shadow-[0_10px_28px_-10px_rgba(0,0,0,0.7)]">
         <CoverArt
+          defer
           coverId={album.coverArt}
           alt={album.name}
           size={260}
