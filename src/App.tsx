@@ -1272,7 +1272,7 @@ export function App() {
         <aside
           className={`${
             sidebarOpen ? "w-[224px]" : "w-[78px]"
-          } hidden md:flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0F0F15]/90 backdrop-blur-2xl transition-[width] duration-200 select-none`}
+          } hidden md:flex shrink-0 flex-col border-r border-white/[0.06] bg-[#0F0F15] transition-[width] duration-200 select-none`}
         >
           {/* macOS traffic lights clearance & drag strip */}
           <div

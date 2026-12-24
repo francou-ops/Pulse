@@ -197,7 +197,7 @@ export function PlayerBar({
   }
 
   return (
-    <footer className="tinta-dock relative z-30 flex h-[64px] md:h-[80px] shrink-0 items-center justify-between gap-2 md:gap-4 border-t border-white/[0.06] bg-[#111117]/92 px-3 md:px-4 backdrop-blur-2xl">
+    <footer className="tinta-dock relative z-30 flex h-[64px] md:h-[80px] shrink-0 items-center justify-between gap-2 md:gap-4 border-t border-white/[0.06] bg-[#111117] px-3 md:px-4">
       {/* Subtle accent tint along top edge (also serves as mobile progress bar) */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-40 transition-colors duration-700"
