@@ -32,6 +32,7 @@ const QUALITY_OPTIONS: {
 ];
 
 interface PlayerBarProps {
+  remote?: boolean;
   playback: PlaybackState;
   showLyrics: boolean;
   showQueue: boolean;
@@ -55,6 +56,7 @@ interface PlayerBarProps {
 }
 
 export function PlayerBar({
+  remote = false,
   playback,
   showLyrics,
   showQueue,
@@ -492,6 +494,7 @@ export function PlayerBar({
       <div className="hidden md:flex max-w-[520px] flex-1 flex-col items-center gap-1.5">
         <div className="flex items-center gap-4">
           <button
+            disabled={remote}
             onClick={onToggleShuffle}
             title="Aleatorio"
             className={`transition ${
@@ -542,6 +545,7 @@ export function PlayerBar({
           </button>
 
           <button
+            disabled={remote}
             onClick={() => onCycleRepeat(nextRepeat)}
             title={`Repetir: ${playback.repeat}`}
             className={`transition ${
@@ -631,7 +635,8 @@ export function PlayerBar({
         </button>
 
         <button
-          onClick={onToggleQueue}
+          disabled={remote}
+            onClick={onToggleQueue}
           title="Cola de reproducción"
           className={`rounded-lg p-1.5 transition ${
             showQueue

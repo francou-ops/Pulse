@@ -409,17 +409,27 @@ export function App() {
       return;
     }
     if (!source.songId) return;
-    const sent = Date.now();
+    const previousUpdate = device.updatedAt ?? 0;
     const position = currentPosition(source);
-    await api.connectSendCommand({
-      targetDeviceId: device.deviceId, action: source.isPlaying ? "transfer" : "transfer_paused",
-      songId: source.songId, value: position
-    });
+    const transfer = {
+      targetDeviceId: device.deviceId, action: source.isPlaying ? "play" : "pause",
+      songId: source.songId, value: position,
+    };
+    const queueIds = source.deviceId === connectDeviceId
+      ? local.queue.slice(local.queueIndex + 1, local.queueIndex + 13).map(song => song.id)
+      : [];
+    try {
+      await api.connectSendCommand(queueIds.length ? {...transfer, queueIds} : transfer);
+    } catch (error) {
+      if (!queueIds.length || !String(error).includes("HTTP 400")) throw error;
+      // Older music-req schemas may reject extra fields.
+      await api.connectSendCommand(transfer);
+    }
     for (let attempt = 0; attempt < 24; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 750));
       const peers = await api.connectGetDevices() as unknown as ConnectDevice[];
       const confirmed = peers.find(peer => peer.deviceId === device.deviceId && peer.songId === source.songId &&
-        (peer.updatedAt ?? 0) >= sent && Boolean(peer.isPlaying) === Boolean(source.isPlaying) &&
+        (peer.updatedAt ?? 0) > previousUpdate && Boolean(peer.isPlaying) === Boolean(source.isPlaying) &&
         Math.abs((peer.positionSec ?? 0) - position) < (source.isPlaying ? 12 : 2));
       if (!confirmed) continue;
       setRemoteOutput(confirmed);
@@ -430,7 +440,7 @@ export function App() {
       }
       return;
     }
-    throw new Error("El destino no confirmó el cambio. Actualiza Pulse en ambos equipos y mantenlos abiertos.");
+    throw new Error("El destino no confirmó el cambio. Comprueba que ambos tengan la misma versión de Pulse y que music-req entregue la canción y la posición.");
   }
 
   const localOutput: ConnectDevice = {
@@ -438,86 +448,47 @@ export function App() {
     songId: playback.currentSong?.id, title: playback.currentSong?.title, isPlaying: playback.isPlaying,
   };
 
-  // Pulse Connect: 5s heartbeat + 2s remote command polling
   useEffect(() => {
-    const musicReqUrl = config?.musicReqUrl?.trim();
-    if (!musicReqUrl || !connection?.connected) return;
-    const isAndroid = /android/i.test(navigator.userAgent);
-    const platform = isAndroid ? "android" : "desktop";
+    let active = true;
+    void invoke<string | null>("connect_device_name").then(name => {
+      if (active && name && !localStorage.getItem("pulse_connect_name")) setDeviceName(name);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
-    let posting = false, polling = false, stopped = false;
-    const pushState = () => {
-      if (posting) return;
-      posting = true;
-      const playback = latest.current;
-      const s = playback.currentSong;
-      api
-        .connectPostState({
-          deviceId: connectDeviceId,
-          deviceName,
-          platform,
-          songId: s?.id || null,
-          title: s?.title || null,
-          artist: s?.artist || null,
-          album: s?.album || null,
-          coverArt: s?.coverArt || null,
-          isPlaying: playback.isPlaying,
-          positionSec: playback.positionSecs,
-          durationSec: playback.durationSecs || s?.duration || 0,
-          volume: playback.volume,
-          updatedAt: Date.now(),
-        })
-        .catch(() => {}).finally(() => { posting = false; });
-    };
+  useEffect(() => {
+    void invoke("register_connect", {deviceId: connectDeviceId, deviceName}).catch(error => showToast(String(error)));
+  }, [connectDeviceId, deviceName]);
 
-    pushState();
-    const hb = window.setInterval(pushState, 5000);
-    const poll = window.setInterval(async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        if (stopped) return;
-        const cmds = await api.connectPollCommands(connectDeviceId);
-        if (stopped) return;
-        for (const cmd of cmds) {
-          const action = String(cmd.action || "");
-          const value = typeof cmd.value === "number" ? cmd.value : undefined;
-          if ((action === "transfer" || action === "transfer_paused") && typeof cmd.songId === "string") {
-            try {
-              await startAt(cmd.songId, value ?? 0, action === "transfer_paused");
-              pushState();
-            } catch (error) { showToast(String(error)); }
-          } else if (action === "play" || action === "pause" || action === "toggle") {
-            if (action === "toggle") await api.togglePause();
-            else await api.setPlaying(action === "play");
-          } else if (action === "next") {
-            await api.nextTrack();
-          } else if (action === "prev") {
-            await api.prevTrack();
-          } else if (action === "seek" && value !== undefined) {
-            await api.seekTo(value);
-          } else if (action === "volume" && value !== undefined) {
-            await api.setVolume(value);
-          }
-        }
-      } catch {
-        // ignore transient errors
-      } finally {
-        polling = false;
-      }
-    }, 2000);
+  const [remoteTime, setRemoteTime] = useState(Date.now);
+  useEffect(() => {
+    if (!outputId) return;
+    const timer = window.setInterval(() => setRemoteTime(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [outputId]);
 
-    return () => {
-      stopped = true;
-      window.clearInterval(hb);
-      window.clearInterval(poll);
-    };
-  }, [
-    config?.musicReqUrl,
-    connection?.connected,
-    connectDeviceId,
-    deviceName,
-  ]);
+  const remoteSong: Song | null = remoteOutput?.songId ? {
+    id: remoteOutput.songId, title: remoteOutput.title || "Canción en reproducción",
+    artist: remoteOutput.artist || "", album: remoteOutput.album || "",
+    coverArt: remoteOutput.coverArt || null, duration: remoteOutput.durationSec ?? 0,
+    artistId: null, albumId: null, track: null, discNumber: null, year: null,
+    suffix: null, bitRate: null, samplingRate: null, bitDepth: null, starred: false,
+  } : null;
+  const playerState: PlaybackState = remoteOutput ? {
+    ...INITIAL_PLAYBACK, currentSong: remoteSong, queue: remoteSong ? [remoteSong] : [],
+    durationSecs: remoteOutput.durationSec ?? 0, positionSecs: currentPosition(remoteOutput, remoteTime),
+    volume: remoteOutput.volume ?? playback.volume, isPlaying: Boolean(remoteOutput.isPlaying),
+    qualityLabel: remoteOutput.deviceName,
+  } : playback;
+
+  function sendPlaybackControl(action: string, local: () => Promise<unknown>, value?: number) {
+    const task = remoteOutput
+      ? api.connectSendCommand({targetDeviceId: remoteOutput.deviceId, action, ...(value === undefined ? {} : {value})})
+      : local();
+    void task.catch(error => showToast(String(error)));
+  }
+
+  const toggleActivePlayback = () => sendPlaybackControl(remoteOutput?.isPlaying ? "pause" : "play", api.togglePause);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K search, Space play/pause)
   useEffect(() => {
@@ -537,12 +508,12 @@ export function App() {
         !showSettings
       ) {
         e.preventDefault();
-        api.togglePause();
+        toggleActivePlayback();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [connection?.connected, showSearch, showSettings]);
+  }, [connection?.connected, showSearch, showSettings, remoteOutput]);
 
   const navigate = useCallback(
     (next: ViewState) => {
@@ -1022,6 +993,7 @@ export function App() {
     setProgress("");
     setSaved(new Map());
     setShowConnect(false);
+    setRemoteOutput(null);
     setShowSearch(false);
     setView({type:"home"});
     setShowSettings(false);
@@ -1770,11 +1742,13 @@ export function App() {
 
       {/* Bottom Playback Bar */}
       <PlayerBar
-        playback={playback}
+        playback={playerState}
+        remote={Boolean(remoteOutput)}
         showLyrics={showLyrics}
         showQueue={showQueue}
         currentQuality={config?.streamingQuality || "original"}
         onSelectQuality={async (quality, applyNow) => {
+          if (remoteOutput) return;
           try {
             const updated = await api.setQualityLive(quality, applyNow);
             setConfig(updated);
@@ -1787,13 +1761,13 @@ export function App() {
             showToast(typeof err === "string" ? err : String(err));
           }
         }}
-        onTogglePause={() => api.togglePause()}
-        onNext={() => api.nextTrack()}
-        onPrev={() => api.prevTrack()}
-        onSeek={(s) => api.seekTo(s)}
-        onVolume={(v) => api.setVolume(v)}
-        onToggleShuffle={() => api.setShuffle(!playback.shuffle)}
-        onCycleRepeat={(mode: RepeatMode) => api.setRepeat(mode)}
+        onTogglePause={toggleActivePlayback}
+        onNext={() => sendPlaybackControl("next", api.nextTrack)}
+        onPrev={() => sendPlaybackControl("prev", api.prevTrack)}
+        onSeek={seconds => sendPlaybackControl("seek", () => api.seekTo(seconds), seconds)}
+        onVolume={volume => sendPlaybackControl("volume", () => api.setVolume(volume), volume)}
+        onToggleShuffle={() => { if (!remoteOutput) void api.setShuffle(!playback.shuffle); }}
+        onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
         onToggleStar={handleToggleStarSong}
         onToggleLyrics={() => setShowLyrics((p) => !p)}
         onToggleQueue={() => setShowQueue((p) => !p)}
@@ -1806,15 +1780,15 @@ export function App() {
 
       {showMobileNowPlaying && (
         <MobileNowPlaying
-          playback={playback}
+          playback={playerState}
           currentQuality={config?.streamingQuality || "original"}
           onClose={() => setShowMobileNowPlaying(false)}
-          onTogglePause={() => api.togglePause()}
-          onNext={() => api.nextTrack()}
-          onPrev={() => api.prevTrack()}
-          onSeek={(s) => api.seekTo(s)}
-          onToggleShuffle={() => api.setShuffle(!playback.shuffle)}
-          onCycleRepeat={(mode: RepeatMode) => api.setRepeat(mode)}
+          onTogglePause={toggleActivePlayback}
+          onNext={() => sendPlaybackControl("next", api.nextTrack)}
+          onPrev={() => sendPlaybackControl("prev", api.prevTrack)}
+          onSeek={seconds => sendPlaybackControl("seek", () => api.seekTo(seconds), seconds)}
+          onToggleShuffle={() => { if (!remoteOutput) void api.setShuffle(!playback.shuffle); }}
+          onCycleRepeat={(mode: RepeatMode) => { if (!remoteOutput) void api.setRepeat(mode); }}
           onToggleStar={handleToggleStarSong}
           onOpenLyrics={() => setShowLyrics(true)}
           onDownloadSong={async (song) => {
@@ -1827,6 +1801,7 @@ export function App() {
             }
           }}
           onSelectQuality={async (quality, applyNow) => {
+            if (remoteOutput) return;
             try {
               const updated = await api.setQualityLive(quality, applyNow);
               setConfig(updated);

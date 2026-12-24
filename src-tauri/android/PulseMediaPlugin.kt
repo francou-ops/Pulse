@@ -66,6 +66,13 @@ class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
     }
 
     @Command
+    fun deviceName(call: Invoke) {
+        val configured = android.provider.Settings.Global.getString(host.contentResolver, "device_name")
+        val name = configured?.takeIf { it.isNotBlank() } ?: Build.MODEL
+        call.resolve(JSObject().apply { put("name", name) })
+    }
+
+    @Command
     fun prepareDiscovery(call: Invoke) {
         host.runOnUiThread {
             val permission = networkPermission()
@@ -168,6 +175,18 @@ class PulseMediaPlugin(private val host: Activity) : Plugin(host) {
 class MediaPlaybackService : MediaBrowserService() {
     private lateinit var session: MediaSession
     private val channel = "pulse.playback"
+    private var playbackLock: android.os.PowerManager.WakeLock? = null
+
+    private fun keepPlayingInBackground(playing: Boolean) {
+        if (playing && playbackLock == null) {
+            val manager = getSystemService(android.os.PowerManager::class.java)
+            playbackLock = manager.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Pulse:playback")
+                .apply { acquire() }
+        } else if (!playing) {
+            playbackLock?.let { if (it.isHeld) it.release() }
+            playbackLock = null
+        }
+    }
     override fun onCreate() {
         super.onCreate()
         Player.service = this
@@ -217,6 +236,7 @@ class MediaPlaybackService : MediaBrowserService() {
 
     fun refresh(notify: Boolean) {
         val data = Player.state
+        keepPlayingInBackground(data.optBoolean("playing"))
         if (data.optString("id").isEmpty()) {
             session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_NONE, 0, 0f).build())
             stopForeground(true)
@@ -258,6 +278,7 @@ class MediaPlaybackService : MediaBrowserService() {
     }
 
     override fun onDestroy() {
+        keepPlayingInBackground(false)
         Player.service = null
         session.release()
         super.onDestroy()

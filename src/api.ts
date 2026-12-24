@@ -197,12 +197,8 @@ export const api = {
     invoke<void>("delete_download", { songId }),
   clearDownloads: () => invoke<void>("clear_downloads"),
 
-  connectPostState: (payload: Record<string, unknown>) =>
-    invoke<void>("connect_post_state", { payload }),
   connectGetDevices: () =>
     invoke<Array<Record<string, unknown>>>("connect_get_devices"),
   connectSendCommand: (payload: Record<string, unknown>) =>
     invoke<void>("connect_send_command", { payload }),
-  connectPollCommands: (deviceId: string) =>
-    invoke<Array<Record<string, unknown>>>("connect_poll_commands", { deviceId }),
 };

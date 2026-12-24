@@ -10,15 +10,18 @@ export interface ConnectDevice {
   songId?: string;
   title?: string;
   artist?: string;
+  album?: string;
+  coverArt?: string;
+  volume?: number;
   isPlaying?: boolean;
   positionSec?: number;
   updatedAt?: number;
   durationSec?: number;
 }
 
-export function currentPosition(device: ConnectDevice) {
+export function currentPosition(device: ConnectDevice, now = Date.now()) {
   const elapsed = device.isPlaying && device.updatedAt
-    ? Math.min(8, Math.max(0, (Date.now() - device.updatedAt) / 1000))
+    ? Math.min(8, Math.max(0, (now - device.updatedAt) / 1000))
     : 0;
   return Math.min(device.durationSec || Infinity, (device.positionSec ?? 0) + elapsed);
 }
@@ -113,7 +116,8 @@ export function ConnectModal({ self, output, relayConfigured, onSelect, onBringH
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{device.deviceName}</span>
                     <span className="block truncate text-xs text-white/60">
-                      {active ? (device.isPlaying ? "Reproduciendo" : "Salida elegida") : local ? "Este dispositivo" : "Pulse disponible"}
+                      {local ? "Este dispositivo" : "Pulse disponible"}
+                      {active ? (device.isPlaying ? " · Reproduciendo" : " · Salida elegida") : ""}
                       {device.title ? " · " + device.title : ""}
                     </span>
                   </span>

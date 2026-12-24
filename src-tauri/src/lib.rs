@@ -1,3 +1,4 @@
+mod connect;
 mod lan;
 #[cfg(target_os = "android")]
 mod android;
@@ -637,22 +638,6 @@ fn clear_downloads(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn connect_post_state(
-    state: State<'_, AppState>,
-    payload: serde_json::Value,
-) -> Result<(), String> {
-    let url = state
-        .config
-        .lock()
-        .map(|c| c.music_req_url.clone())
-        .unwrap_or_default();
-    if url.trim().is_empty() {
-        return Ok(());
-    }
-    state.music_req.connect_post_state(&url, payload).await
-}
-
-#[tauri::command]
 async fn connect_get_devices(
     state: State<'_, AppState>,
 ) -> Result<Vec<serde_json::Value>, String> {
@@ -681,22 +666,6 @@ async fn connect_send_command(
         return Err("Configura la URL de music-req en Ajustes.".to_string());
     }
     state.music_req.connect_send_command(&url, payload).await
-}
-
-#[tauri::command]
-async fn connect_poll_commands(
-    state: State<'_, AppState>,
-    device_id: String,
-) -> Result<Vec<serde_json::Value>, String> {
-    let url = state
-        .config
-        .lock()
-        .map(|c| c.music_req_url.clone())
-        .unwrap_or_default();
-    if url.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    state.music_req.connect_poll_commands(&url, &device_id).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -731,6 +700,7 @@ pub fn run() {
                 cfg.streaming_quality.clone(),
             );
             app.manage(lan::Devices::default());
+            app.manage(connect::Registration::default());
             app.manage(AppState {
                 config: Mutex::new(cfg),
                 client: Mutex::new(None),
@@ -738,6 +708,7 @@ pub fn run() {
                 cache,
                 audio,
             });
+            connect::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -793,10 +764,10 @@ pub fn run() {
             download_song,
             delete_download,
             clear_downloads,
-            connect_post_state,
+            connect::register_connect,
+            connect::connect_device_name,
             connect_get_devices,
             connect_send_command,
-            connect_poll_commands,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
