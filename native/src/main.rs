@@ -19,19 +19,24 @@ mod subsonic;
 
 use audio::{AudioCommand, AudioEngine, PlaybackProvider};
 use cache::DiskCache;
-use models::{Album, MusicReqRequestBody, MusicReqSearchItem, Playlist, Song, StreamingQuality};
+use models::{
+    Album, Artist, MusicReqRequestBody, MusicReqSearchItem, Playlist, Song, StreamingQuality,
+};
 use session::{Playback, Server, Session};
-use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel, Weak};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicI32, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use subsonic::SubsonicClient;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 slint::include_modules!();
-const PAGE: usize = 100;
+const PAGE: usize = 24;
 
 #[derive(Clone)]
 enum Library {
@@ -65,6 +70,20 @@ impl Library {
                     .await
             }
             Self::Plex(client) => client.albums(offset, PAGE).await,
+        }
+    }
+
+    async fn artists(&self) -> Result<Vec<Artist>, String> {
+        match self {
+            Self::Navidrome(client) => client.get_artists().await,
+            Self::Plex(client) => client.artists().await,
+        }
+    }
+
+    async fn artist(&self, id: &str) -> Result<Vec<Album>, String> {
+        match self {
+            Self::Navidrome(client) => Ok(client.get_artist(id).await?.albums),
+            Self::Plex(client) => client.artist_albums(id).await,
         }
     }
 
@@ -121,12 +140,14 @@ enum Input {
     Download,
     DownloadFinished(String, Result<(), String>),
     Artwork(String, String),
+    Tile(i32, usize),
     Exit,
 }
 
 enum View {
     Empty,
     Albums(Vec<Album>),
+    Artists(Vec<Artist>),
     Tracks(Vec<Song>),
     Downloads(Vec<Song>),
     Playlists(Vec<Playlist>),
@@ -150,6 +171,10 @@ impl View {
         match self {
             Self::Empty => vec![],
             Self::Albums(albums) => albums.iter().map(|a| row(&a.name, &a.artist)).collect(),
+            Self::Artists(artists) => artists
+                .iter()
+                .map(|a| row(&a.name, &format!("{} álbumes", a.album_count)))
+                .collect(),
             Self::Tracks(tracks) | Self::Downloads(tracks) => tracks
                 .iter()
                 .map(|s| row(&s.title, &format!("{} · {}", s.artist, s.album)))
@@ -179,6 +204,11 @@ struct Worker {
     view: View,
     offset: usize,
     more: bool,
+    view_id: Arc<AtomicI32>,
+    tile_slots: Arc<tokio::sync::Semaphore>,
+    grid_start: usize,
+    remote_pages: bool,
+    visible_title: std::cell::RefCell<String>,
     relay: music_req::MusicReqClient,
     relay_url: String,
     offline_only: bool,
@@ -192,19 +222,38 @@ struct Worker {
 impl Worker {
     fn display(&self, title: &str) {
         let title = title.to_owned();
-        let rows = self.view.rows();
-        let more = self.more;
+        *self.visible_title.borrow_mut() = title.clone();
+        let mut rows = self.view.rows();
+        let grid = matches!(self.view, View::Albums(_) | View::Artists(_));
+        let more = self.more || (grid && !self.remote_pages && rows.len() > self.grid_start + PAGE);
+        let previous = grid
+            && if self.remote_pages {
+                self.offset > 0
+            } else {
+                self.grid_start > 0
+            };
+        if grid {
+            rows = rows.into_iter().skip(self.grid_start).take(PAGE).collect();
+        }
+        let id = self.view_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let _ = self.window.upgrade_in_event_loop(move |window| {
             let entries: Vec<_> = rows
                 .into_iter()
                 .map(|row| LibraryRow {
                     title: row.title.into(),
                     subtitle: row.subtitle.into(),
+                    artwork: slint::Image::default(),
                 })
                 .collect();
             window.set_screen_title(title.into());
+            window.set_grid_count(0);
+            window.set_view_id(id);
+            window.set_grid(grid);
+            let count = entries.len().div_ceil(4) as i32;
             window.set_entries(ModelRc::new(VecModel::from(entries)));
+            window.set_grid_count(if grid { count } else { 0 });
             window.set_can_load_more(more);
+            window.set_previous_page(previous);
         });
     }
 
@@ -233,6 +282,11 @@ impl Worker {
             return Err("Completa el usuario y la credencial".into());
         }
         let library = Library::connect(&server, credential.clone()).await?;
+        let label = if server.provider == "plex" {
+            "Plex conectado"
+        } else {
+            "Navidrome conectado"
+        };
         credential_entry(&server)?
             .set_password(&credential)
             .map_err(|error| format!("No se pudo guardar la credencial en el llavero: {error}"))?;
@@ -264,10 +318,11 @@ impl Worker {
             .unwrap_or_default();
         self.library = Some(library);
         self.start_download();
-        let _ = self
-            .window
-            .upgrade_in_event_loop(|window| window.set_connected(true));
-        self.handle_browse("Álbumes").await
+        let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_connected(true);
+            window.set_server_label(label.into());
+        });
+        self.handle_browse("Inicio").await
     }
 
     fn remember_downloads(&self) -> Result<(), String> {
@@ -313,11 +368,20 @@ impl Worker {
         let client = self.library.as_ref().ok_or("Conecta un servidor")?;
         self.more = false;
         self.offset = 0;
+        self.grid_start = 0;
+        self.remote_pages = name == "Álbumes";
         self.view = match name {
+            "Inicio" => View::Albums(match client {
+                Library::Navidrome(client) => {
+                    client.get_album_list("recent", PAGE as u32, 0).await?
+                }
+                Library::Plex(client) => client.albums(0, PAGE).await?,
+            }),
+            "Artistas" => View::Artists(client.artists().await?),
+            "Ajustes" => View::Empty,
             "Álbumes" => {
                 let albums = client.albums(0).await?;
-                self.offset = albums.len();
-                self.more = self.offset == PAGE;
+                self.more = albums.len() == PAGE;
                 View::Albums(albums)
             }
             "Favoritos" => View::Tracks(client.favorites().await?),
@@ -353,13 +417,31 @@ impl Worker {
         }
         let client = self.library.as_ref().ok_or("Conecta un servidor")?;
         match input {
-            Input::Browse(name) if name == "more" => {
-                if let View::Albums(albums) = &mut self.view {
-                    let page = client.albums(self.offset).await?;
-                    self.offset += page.len();
-                    self.more = page.len() == PAGE;
-                    albums.extend(page);
+            Input::Browse(name) if name == "more" || name == "earlier" => {
+                let backwards = name == "earlier";
+                if self.remote_pages {
+                    let offset = if backwards {
+                        self.offset.saturating_sub(PAGE)
+                    } else {
+                        self.offset + PAGE
+                    };
+                    let page = client.albums(offset).await?;
+                    if page.is_empty() {
+                        self.more = false;
+                    } else {
+                        self.offset = offset;
+                        self.more = page.len() == PAGE;
+                        self.view = View::Albums(page);
+                    }
                     self.display("Álbumes");
+                } else {
+                    self.grid_start = if backwards {
+                        self.grid_start.saturating_sub(PAGE)
+                    } else {
+                        self.grid_start + PAGE
+                    };
+                    let title = self.visible_title.borrow().clone();
+                    self.display(&title);
                 }
             }
             Input::Browse(name) => self.handle_browse(&name).await?,
@@ -441,6 +523,69 @@ impl Worker {
                     });
                 }
             }
+            Input::Tile(id, index) => {
+                if self.view_id.load(Ordering::Relaxed) != id {
+                    return Ok(());
+                }
+                let cover = match &self.view {
+                    View::Albums(rows) => rows
+                        .get(self.grid_start + index)
+                        .and_then(|row| row.cover_art.clone()),
+                    View::Artists(rows) => rows
+                        .get(self.grid_start + index)
+                        .and_then(|row| row.cover_art.clone()),
+                    _ => None,
+                };
+                let Some(cover) = cover else {
+                    return Ok(());
+                };
+                let provider = client.playback();
+                let cache = self.cache.clone();
+                let window = self.window.clone();
+                let slots = self.tile_slots.clone();
+                let generation = self.view_id.clone();
+                tokio::spawn(async move {
+                    let Ok(_permit) = slots.acquire_owned().await else {
+                        return;
+                    };
+                    if generation.load(Ordering::Relaxed) != id {
+                        return;
+                    }
+                    let key = format!("{}_{cover}_220", provider.account());
+                    if cache.cover_url(&key).is_none() {
+                        let Ok((bytes, mime)) = provider.fetch_cover_art(&cover, 220).await else {
+                            return;
+                        };
+                        cache.store_cover_file(&key, &bytes, &mime);
+                    }
+                    let path = cache
+                        .cover_url(&key)
+                        .and_then(|url| reqwest::Url::parse(&url).ok())
+                        .and_then(|url| url.to_file_path().ok());
+                    let Some(path) = path else {
+                        return;
+                    };
+                    let Ok(Ok((width, height, bytes))) =
+                        tokio::task::spawn_blocking(move || read_cover(path, 220)).await
+                    else {
+                        return;
+                    };
+                    let _ = window.upgrade_in_event_loop(move |window| {
+                        if window.get_view_id() != id {
+                            return;
+                        }
+                        let model = window.get_entries();
+                        if let Some(mut row) = model.row_data(index) {
+                            row.artwork = slint::Image::from_rgba8(slint::SharedPixelBuffer::<
+                                slint::Rgba8Pixel,
+                            >::clone_from_slice(
+                                &bytes, width, height
+                            ));
+                            model.set_row_data(index, row);
+                        }
+                    });
+                });
+            }
             Input::Artwork(song_id, cover_id) => {
                 let provider = client.playback();
                 let key = format!("{}_{cover_id}_320", provider.account());
@@ -456,7 +601,7 @@ impl Worker {
                 let Some(path) = path else {
                     return Ok(());
                 };
-                let pixels = tokio::task::spawn_blocking(move || read_cover(path))
+                let pixels = tokio::task::spawn_blocking(move || read_cover(path, 320))
                     .await
                     .map_err(|error| error.to_string())??;
                 let audio = self.audio.clone();
@@ -481,9 +626,19 @@ impl Worker {
             }
             Input::Open(index, stream_only) => match &self.view {
                 View::Albums(albums) => {
-                    if let Some(album) = albums.get(index) {
+                    if let Some(album) = albums.get(self.grid_start + index) {
                         let title = album.name.clone();
                         self.view = View::Tracks(client.album(&album.id).await?);
+                        self.more = false;
+                        self.display(&title);
+                    }
+                }
+                View::Artists(artists) => {
+                    if let Some(artist) = artists.get(self.grid_start + index) {
+                        let title = artist.name.clone();
+                        self.view = View::Albums(client.artist(&artist.id).await?);
+                        self.grid_start = 0;
+                        self.remote_pages = false;
                         self.more = false;
                         self.display(&title);
                     }
@@ -537,7 +692,9 @@ impl Worker {
 
     async fn run(mut self, mut receiver: mpsc::UnboundedReceiver<Input>) {
         if let Ok(Some(server)) = self.session.get::<Server>("server") {
-            if let Ok(password) = credential_entry(&server).and_then(|entry| entry.get_password().map_err(|error| error.to_string())) {
+            if let Ok(password) = credential_entry(&server)
+                .and_then(|entry| entry.get_password().map_err(|error| error.to_string()))
+            {
                 if let Err(error) = self.connect(server, password).await {
                     let _ = self
                         .window
@@ -553,7 +710,7 @@ impl Worker {
                 message = receiver.recv() => {
                     let Some(message) = message else { break };
                     if matches!(message, Input::Exit) { break; }
-                    let busy = !matches!(message, Input::Artwork(_, _));
+                    let busy = !matches!(message, Input::Artwork(_, _) | Input::Tile(_, _));
                     let error = self.handle(message).await.err();
                     if busy {
                         let _ = self.window.upgrade_in_event_loop(move |window| {
@@ -568,7 +725,7 @@ impl Worker {
     }
 }
 
-fn read_cover(path: PathBuf) -> Result<(u32, u32, Vec<u8>), String> {
+fn read_cover(path: PathBuf, size: u32) -> Result<(u32, u32, Vec<u8>), String> {
     let mut reader = image::ImageReader::open(path)
         .and_then(|reader| reader.with_guessed_format())
         .map_err(|error| error.to_string())?;
@@ -580,7 +737,7 @@ fn read_cover(path: PathBuf) -> Result<(u32, u32, Vec<u8>), String> {
     let image = reader
         .decode()
         .map_err(|error| error.to_string())?
-        .thumbnail(320, 320)
+        .thumbnail(size, size)
         .into_rgba8();
     Ok((image.width(), image.height(), image.into_raw()))
 }
@@ -638,6 +795,20 @@ fn main() -> anyhow::Result<()> {
     config::set_config_dir(root.clone());
     let cache = Arc::new(DiskCache::with_base_dir(root.join("cache")).map_err(anyhow::Error::msg)?);
     let audio = AudioEngine::new(cache.clone(), |_| {}, true, 0.8, StreamingQuality::Original);
+    #[cfg(target_os = "macos")]
+    {
+        use slint::winit_030::winit::{platform::macos::WindowAttributesExtMacOS, window::Theme};
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name("software".into())
+            .with_winit_window_attributes_hook(|attributes| {
+                attributes
+                    .with_theme(Some(Theme::Dark))
+                    .with_title_hidden(true)
+                    .with_titlebar_transparent(false)
+            })
+            .select()?;
+    }
     let window = PulseWindow::new()?;
     let (sender, receiver) = mpsc::unbounded_channel();
     let worker = Worker {
@@ -649,6 +820,11 @@ fn main() -> anyhow::Result<()> {
         view: View::Empty,
         offset: 0,
         more: false,
+        view_id: Arc::new(AtomicI32::new(0)),
+        tile_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+        grid_start: 0,
+        remote_pages: false,
+        visible_title: std::cell::RefCell::new(String::new()),
         relay: music_req::MusicReqClient::new().map_err(anyhow::Error::msg)?,
         relay_url: std::env::var("PULSE_MUSIC_REQ_URL").unwrap_or_default(),
         offline_only: false,
@@ -695,6 +871,10 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let send = sender.clone();
+    let earlier = sender.clone();
+    window.on_earlier_page(move || {
+        let _ = earlier.send(Input::Browse("earlier".into()));
+    });
     window.on_load_more(move || {
         let _ = send.send(Input::Browse("more".into()));
     });
@@ -711,6 +891,31 @@ fn main() -> anyhow::Result<()> {
         let _ = send.send(Input::Download);
     });
     let engine = audio.clone();
+    let tile_events = sender.clone();
+    window.on_load_cover(move |id, index| {
+        if index >= 0 {
+            let _ = tile_events.send(Input::Tile(id, index as usize));
+        }
+    });
+    let controls = audio.clone();
+    window.on_toggle_shuffle(move || {
+        if let Some(shuffle) = controls.inspect(|state| state.shuffle) {
+            controls.send(AudioCommand::SetShuffle(!shuffle));
+        }
+    });
+    let controls = audio.clone();
+    window.on_cycle_repeat(move || {
+        use models::RepeatMode::*;
+        if let Some(mode) = controls.inspect(|state| state.repeat) {
+            controls.send(AudioCommand::SetRepeat(match mode {
+                Off => All,
+                All => One,
+                One => Off,
+            }));
+        }
+    });
+    let controls = audio.clone();
+    window.on_adjust_volume(move |volume| controls.send(AudioCommand::SetVolume(volume)));
     window.on_toggle(move || engine.send(AudioCommand::TogglePause));
     let engine = audio.clone();
     window.on_previous(move || engine.send(AudioCommand::Prev));
@@ -731,18 +936,30 @@ fn main() -> anyhow::Result<()> {
     let visible_song = std::cell::RefCell::new(None::<String>);
     timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
         let Some(window) = weak.upgrade() else { return };
-        let Some((song, playing, position, duration, error)) = audio.inspect(|state| {
-            (
-                state.current_song.clone(),
-                state.is_playing,
-                state.position_secs,
-                state.duration_secs,
-                state.error.clone(),
-            )
-        }) else {
+        let Some((song, playing, position, duration, error, shuffle, repeat, volume)) = audio
+            .inspect(|state| {
+                (
+                    state.current_song.clone(),
+                    state.is_playing,
+                    state.position_secs,
+                    state.duration_secs,
+                    state.error.clone(),
+                    state.shuffle,
+                    state.repeat,
+                    state.volume,
+                )
+            })
+        else {
             return;
         };
         window.set_playing(playing);
+        window.set_shuffle(shuffle);
+        window.set_repeat_mode(match repeat {
+            models::RepeatMode::Off => 0,
+            models::RepeatMode::All => 1,
+            models::RepeatMode::One => 2,
+        });
+        window.set_volume(volume);
         window.set_elapsed(clock(position).into());
         window.set_duration(clock(duration).into());
         window.set_progress(if duration > 0.0 {

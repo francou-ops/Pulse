@@ -111,6 +111,47 @@ impl Plex {
             .collect())
     }
 
+    pub async fn artists(&self) -> Result<Vec<crate::models::Artist>, String> {
+        let response = self
+            .json(&format!("/library/sections/{}/all?type=8", self.section))
+            .await?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(|value| {
+                Some(crate::models::Artist {
+                    id: field(value, "ratingKey")?,
+                    name: field(value, "title")?,
+                    cover_art: field(value, "thumb"),
+                    album_count: number(value, "childCount").unwrap_or(0),
+                    starred: rating(value),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn artist_albums(&self, id: &str) -> Result<Vec<Album>, String> {
+        let response = self
+            .json(&format!("/library/metadata/{}/children", numeric_id(id)?))
+            .await?;
+        Ok(items(&response, "Metadata")
+            .iter()
+            .filter_map(|value| {
+                Some(Album {
+                    id: field(value, "ratingKey")?,
+                    name: field(value, "title")?,
+                    artist: field(value, "parentTitle").unwrap_or_default(),
+                    artist_id: field(value, "parentRatingKey"),
+                    cover_art: field(value, "thumb"),
+                    song_count: number(value, "leafCount").unwrap_or(0),
+                    duration: 0,
+                    year: number(value, "year"),
+                    genre: None,
+                    starred: rating(value),
+                })
+            })
+            .collect())
+    }
+
     pub async fn tracks(&self, album: &str) -> Result<Vec<Song>, String> {
         let response = self
             .json(&format!(
