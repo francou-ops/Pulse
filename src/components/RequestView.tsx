@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { MusicReqJob, MusicReqSearchItem } from "../types";
-import { formatBytes, formatDuration, formatEta } from "../utils";
+import { formatTransferRate, formatDuration, formatEta } from "../utils";
 
 interface RequestViewProps {
   initialQuery?: string;
@@ -612,7 +612,7 @@ export function RequestView({ initialQuery = "", musicReqUrl, onJobCompleted }: 
                           (job.speedBytesSec > 0 || etaLabel) && (
                             <span className="text-[11px] text-white/45 tabular-nums">
                               {job.speedBytesSec > 0
-                                ? `${formatBytes(job.speedBytesSec)}/s`
+                                ? formatTransferRate(job.speedBytesSec)
                                 : ""}
                               {job.speedBytesSec > 0 && etaLabel ? " · " : ""}
                               {etaLabel || ""}
