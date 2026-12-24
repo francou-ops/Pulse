@@ -1929,6 +1929,8 @@ export function App() {
       {showSearch && (
         <CommandSearch
           canRequest={Boolean(config?.musicReqUrl?.trim())}
+          historyKey={"pulse.search." + JSON.stringify([connection.serverUrl, connection.username])}
+          onJobCompleted={refreshLibraryAfterDownload}
           onClose={() => setShowSearch(false)}
           onPlaySong={(songs, idx) => api.playQueue(songs, idx)}
           onOpenAlbum={(id) => navigate({ type: "album", id })}
