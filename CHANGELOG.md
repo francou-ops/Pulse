@@ -2,6 +2,13 @@
 
 Todos los cambios notables de **Pulse** se documentan en este archivo.
 
+## [v0.3.29]
+
+- Inicio de Android mantiene las tarjetas dentro de sus márgenes con nombres largos. El reproductor expandido usa un fondo opaco con el color de acento de la portada.
+- Pulse Connect envía las nuevas pistas a la salida seleccionada y sincroniza el progreso con más frecuencia.
+- Buscar destaca artistas y álbumes de la biblioteca. Buscar y Solicitudes muestran las portadas del catálogo cuando están disponibles.
+- Android usa el código de versión 3029.
+
 ## [v0.3.28]
 
 - Paquetes de Android, macOS y Linux reunidos en la misma publicación.
