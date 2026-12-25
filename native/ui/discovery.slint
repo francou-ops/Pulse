@@ -13,7 +13,7 @@ export component SearchField inherits Rectangle {
     border-width: 1px;
     border-color: field.has-focus ? #ffffff38 : #ffffff16;
     background: #15151d;
-    Image { x: 14px; width: 16px; height: 16px; source: @image-url("icons/Search.svg"); colorize: #ffffff78; }
+    Image { x: 14px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: @image-url("icons/Search.svg"); colorize: #ffffff78; }
     if root.query == "": Text {
         x: 42px; width: parent.width - 80px; height: parent.height;
         text: root.placeholder; color: #ffffff65; font-size: 14px; vertical-alignment: center;
@@ -81,6 +81,9 @@ export component RequestPage inherits Rectangle {
     in property <[DiscoverItem]> results;
     in property <[image]> covers;
     in property <[RequestPreview]> jobs;
+    in property <[image]> job-covers;
+    private property <bool> editing;
+    private property <int> result-columns: self.width >= 640px ? 2 : 1;
     callback search(string, bool);
     callback result-action(int, string);
     callback back();
@@ -89,9 +92,10 @@ export component RequestPage inherits Rectangle {
     callback configure();
     callback job-action(string, string);
 
-    changed query => { if (self.enabled) { debounce.restart(); } }
+    function schedule() { root.editing = true; debounce.stop(); debounce.start(); }
     function submit() { debounce.stop(); root.search(root.query, root.albums); }
-    debounce := Timer { running: false; interval: 300ms; triggered => { self.stop(); root.search(root.query, root.albums); } }
+    changed results => { root.editing = false; }
+    debounce := Timer { running: false; interval: 260ms; triggered => { root.submit(); } }
     scroll := ScrollView {
         width: parent.width; height: parent.height;
         horizontal-scrollbar-policy: always-off;
@@ -100,58 +104,65 @@ export component RequestPage inherits Rectangle {
         body := VerticalLayout {
             y: 0; width: scroll.visible-width; height: self.preferred-height;
             spacing: 14px; padding-bottom: 20px; alignment: start;
-            HorizontalLayout {
-                height: 46px; spacing: 8px;
-                Text { text: "Pedir"; color: #ffffff; font-size: 30px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
-                Pill { label: "Actividad"; icon: @image-url("icons/Download.svg"); width: 112px; height: 32px; activate => { root.activity(); } }
+            Rectangle {
+                height: 46px;
+                Text { width: parent.width - 126px; height: parent.height; text: "Pedir"; color: #ffffff; font-size: 30px; font-weight: 700; vertical-alignment: center; }
+                Pill {
+                    x: parent.width - self.width; y: (parent.height - self.height) / 2; width: 112px; height: 32px;
+                    label: "Actividad"; icon: @image-url("icons/Download.svg"); activate => { root.activity(); }
+                }
             }
             if !root.enabled: Text { text: "Conecta Music Request para pedir canciones y álbumes."; color: #ffffff99; font-size: 13px; }
             if !root.enabled: HorizontalLayout {
                 alignment: start;
                 Pill { label: "Configurar Music Request"; height: 34px; selected: true; activate => { root.configure(); } }
             }
-            if root.enabled: HorizontalLayout {
-                height: 34px; spacing: 8px; alignment: start;
-                Pill { label: "Canciones"; width: 104px; height: 32px; selected: !root.albums; activate => { root.albums = false; root.submit(); } }
-                Pill { label: "Álbumes"; width: 96px; height: 32px; selected: root.albums; activate => { root.albums = true; root.submit(); } }
+            if root.enabled: Rectangle {
+                height: 34px;
+                Pill { y: 1px; label: "Canciones"; width: 104px; height: 32px; selected: !root.albums; activate => { if (root.albums) { root.albums = false; root.editing = true; root.submit(); } } }
+                Pill { x: 112px; y: 1px; label: "Álbumes"; width: 96px; height: 32px; selected: root.albums; activate => { if (!root.albums) { root.albums = true; root.editing = true; root.submit(); } } }
             }
             if root.enabled: SearchField {
                 height: 44px; placeholder: root.albums ? "Buscar álbum o artista" : "Buscar canción o artista"; query <=> root.query;
-                accepted => { root.submit(); }
+                edited => { root.schedule(); }
+                accepted => { if (root.editing) { root.submit(); } }
             }
-            if root.album != "": HorizontalLayout {
+            if !root.editing && root.album != "": HorizontalLayout {
                 height: 34px; spacing: 10px;
                 Pill { label: "Volver"; width: 78px; height: 30px; activate => { root.back(); } }
                 Text { text: root.album; font-size: 19px; font-weight: 600; color: #ffffff; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
             }
-            if root.message != "": Text { text: root.message; color: #ffffffa6; font-size: 13px; wrap: word-wrap; }
-            if root.results.length > 0: Text {
+            if root.editing || root.message != "": Text { text: root.editing ? (root.query == "" ? "" : "Buscando…") : root.message; color: #ffffffa6; font-size: 13px; wrap: word-wrap; }
+            if !root.editing && root.results.length > 0: Text {
                 text: (root.album == "" ? "Resultados" : "Pistas") + " (" + root.results.length + ")";
                 color: #ffffffb3; font-weight: 600; font-size: 13px;
             }
-            for pair in floor((root.results.length + 1) / 2): Rectangle {
+            for pair in (root.editing ? 0 : ceil(root.results.length / root.result-columns)): Rectangle {
                 height: 73px;
-                for col in 2: Rectangle {
-                    width: (parent.width - 10px) / 2; x: col * (self.width + 10px);
-                    if pair * 2 + col < root.results.length: RequestCard {
-                        result: root.results[pair * 2 + col]; artwork: root.covers[pair * 2 + col];
-                        action(kind) => { root.result-action(pair * 2 + col, kind); }
+                for col in root.result-columns: Rectangle {
+                    width: (parent.width - (root.result-columns - 1) * 10px) / root.result-columns; x: col * (self.width + 10px);
+                    if pair * root.result-columns + col < root.results.length: RequestCard {
+                        result: root.results[pair * root.result-columns + col]; artwork: root.covers[pair * root.result-columns + col];
+                        action(kind) => { root.result-action(pair * root.result-columns + col, kind); }
                     }
                 }
             }
             if root.enabled: Rectangle { height: 1px; background: #ffffff15; }
-            if root.enabled: HorizontalLayout {
+            if root.enabled: Rectangle {
                 height: 40px;
-                Text { text: "Descargas"; color: #ffffff; font-size: 18px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
-                Pill { label: "Actualizar"; width: 112px; height: 32px; icon: @image-url("icons/refresh-cw.svg"); activate => { root.refresh(); } }
+                Text { width: parent.width - 126px; height: parent.height; text: "Descargas"; color: #ffffff; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+                Pill {
+                    x: parent.width - self.width; y: (parent.height - self.height) / 2; width: 112px; height: 32px;
+                    label: "Actualizar"; icon: @image-url("icons/refresh-cw.svg"); activate => { root.refresh(); }
+                }
             }
             if root.enabled && root.activity-error != "": Text { text: root.activity-error; color: #fda4af; font-size: 12px; wrap: word-wrap; }
             if root.enabled && root.jobs.length == 0: Rectangle {
                 height: 70px; border-radius: 12px; border-width: 1px; border-color: #ffffff14;
                 Text { text: "No hay descargas activas ni recientes"; color: #ffffff70; horizontal-alignment: center; vertical-alignment: center; }
             }
-            for job in root.jobs: ActivityCard {
-                job: job; accent: root.accent;
+            for job[index] in root.jobs: ActivityCard {
+                job: job; accent: root.accent; artwork: root.job-covers[index];
                 action(id, action) => { root.job-action(id, action); }
             }
         }

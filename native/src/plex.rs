@@ -180,27 +180,68 @@ impl Plex {
         &self,
         query: &str,
     ) -> Result<crate::models::SearchResults, String> {
-        let (artists, albums, songs) = tokio::try_join!(
-            self.search_type(8, "title", query),
-            self.search_type(9, "title", query),
-            self.search_type(10, "title", query),
-        )?;
-        let artists: Vec<_> = items(&artists, "Metadata")
-            .iter()
-            .filter_map(parse_artist)
-            .take(6)
-            .collect();
-        let mut albums: Vec<_> = items(&albums, "Metadata")
-            .iter()
-            .filter_map(parse_album)
-            .take(8)
-            .collect();
-        let mut songs: Vec<_> = items(&songs, "Metadata")
-            .iter()
-            .filter_map(song)
-            .take(15)
-            .collect();
-        if let Some(artist) = artists.first() {
+        let hubs = Self::send(
+            self.request("/hubs/search")?
+                .timeout(Duration::from_secs(5))
+                .query(&[
+                    ("query", query),
+                    ("sectionId", self.section.as_str()),
+                    ("limit", "15"),
+                ]),
+        )
+        .await;
+        let hubs = match hubs {
+            Ok(response) => response.json::<Value>().await.ok(),
+            Err(_) => None,
+        };
+        let mut results =
+            hubs.as_ref()
+                .map(parse_music_hubs)
+                .unwrap_or(crate::models::SearchResults {
+                    artists: Vec::new(),
+                    albums: Vec::new(),
+                    songs: Vec::new(),
+                });
+        if results.artists.is_empty() && results.albums.is_empty() && results.songs.is_empty() {
+            let (artists, albums, songs) = tokio::join!(
+                self.search_type(8, "title", query),
+                self.search_type(9, "title", query),
+                self.search_type(10, "title", query),
+            );
+            if hubs.is_none() && artists.is_err() && albums.is_err() && songs.is_err() {
+                return Err("No se pudo buscar en la biblioteca de Plex".into());
+            }
+            if let Ok(rows) = artists {
+                results.artists = items(&rows, "Metadata")
+                    .iter()
+                    .filter_map(parse_artist)
+                    .take(6)
+                    .collect();
+            }
+            if let Ok(rows) = albums {
+                results.albums = items(&rows, "Metadata")
+                    .iter()
+                    .filter_map(parse_album)
+                    .take(8)
+                    .collect();
+            }
+            if let Ok(rows) = songs {
+                results.songs = items(&rows, "Metadata")
+                    .iter()
+                    .filter_map(song)
+                    .take(15)
+                    .collect();
+            }
+        }
+        let crate::models::SearchResults {
+            artists,
+            mut albums,
+            mut songs,
+        } = results;
+        if let Some(artist) = artists
+            .first()
+            .filter(|_| albums.is_empty() || songs.is_empty())
+        {
             let (artist_albums, artist_tracks) = tokio::join!(
                 self.artist_albums(&artist.id),
                 self.search_type(10, "artist.id", &artist.id)
@@ -450,28 +491,63 @@ impl PlaybackProvider for Plex {
     ) -> ProviderResult<'a, (Vec<u8>, String)> {
         Box::pin(async move {
             let size = size.to_string();
-            let response = Self::send(self.request("/photo/:/transcode")?.query(&[
-                ("url", id),
-                ("width", &size),
-                ("height", &size),
-            ]))
-            .await?;
-            let mime = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .filter(|mime| mime.starts_with("image/"))
-                .ok_or("Plex no devolvió una imagen")?
-                .to_owned();
-            Ok((
-                response
-                    .bytes()
-                    .await
-                    .map_err(|_| "Portada de Plex incompleta")?
-                    .to_vec(),
-                mime,
-            ))
+            let transcode = self
+                .request("/photo/:/transcode")?
+                .timeout(Duration::from_secs(4))
+                .query(&[("url", id), ("width", &size), ("height", &size)]);
+            match plex_image(transcode).await {
+                Ok(image) => Ok(image),
+                Err(_) if id.starts_with("/library/metadata/") => {
+                    plex_image(self.request(id)?.timeout(Duration::from_secs(4))).await
+                }
+                Err(error) => Err(error),
+            }
         })
+    }
+}
+
+async fn plex_image(request: RequestBuilder) -> Result<(Vec<u8>, String), String> {
+    const LIMIT: usize = 5 * 1024 * 1024;
+    let mut response = Plex::send(request).await?;
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .filter(|value| value.starts_with("image/"))
+        .ok_or("Plex no devolvió una imagen")?
+        .to_owned();
+    if response
+        .content_length()
+        .is_some_and(|length| length > LIMIT as u64)
+    {
+        return Err("Carátula de Plex demasiado grande".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Portada de Plex incompleta")?
+    {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err("Carátula de Plex demasiado grande".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((bytes, mime))
+}
+
+fn parse_music_hubs(response: &Value) -> crate::models::SearchResults {
+    let hubs = items(response, "Hub");
+    let entries = |kind| {
+        hubs.iter()
+            .filter(move |hub| hub["type"].as_str() == Some(kind))
+            .flat_map(|hub| hub["Metadata"].as_array().into_iter().flatten())
+    };
+    crate::models::SearchResults {
+        artists: entries("artist").filter_map(parse_artist).take(6).collect(),
+        albums: entries("album").filter_map(parse_album).take(8).collect(),
+        songs: entries("track").filter_map(song).take(15).collect(),
     }
 }
 

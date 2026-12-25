@@ -6,7 +6,211 @@ pub(super) enum DiscoveryCover {
     Remote(String),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ActivityArtSource {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub kind: String,
+    pub imported: bool,
+    pub url: Option<String>,
+}
+
+fn remote_cover_url(server: &str, url: &str) -> Option<String> {
+    if url.trim().is_empty() {
+        return None;
+    }
+    let base = reqwest::Url::parse(server).ok()?;
+    let url = base.join(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.to_string())
+}
+
+async fn load_discovery_cover(
+    provider: &Arc<dyn PlaybackProvider>,
+    cache: &Arc<DiskCache>,
+    relay: &music_req::MusicReqClient,
+    cover: DiscoveryCover,
+) -> Result<image::RgbaImage, String> {
+    let (path, bytes) = match cover {
+        DiscoveryCover::Library(id) => (Some(cached_cover(provider, cache, &id, 96).await?), None),
+        DiscoveryCover::Remote(url) => {
+            let (bytes, _) =
+                tokio::time::timeout(Duration::from_secs(4), relay.fetch_image_bytes(&url))
+                    .await
+                    .map_err(|_| "La carátula tardó demasiado")??;
+            (None, Some(bytes))
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        if let Some(path) = path {
+            decode_cover(path, 96)
+        } else {
+            let reader = image::ImageReader::new(std::io::Cursor::new(bytes.unwrap_or_default()))
+                .with_guessed_format()
+                .map_err(|error| error.to_string())?;
+            decode_image(reader, 96)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+async fn activity_cover(
+    library: &Library,
+    cache: &Arc<DiskCache>,
+    relay: &music_req::MusicReqClient,
+    relay_url: &str,
+    item: ActivityArtSource,
+) -> Option<image::RgbaImage> {
+    let provider = library.playback();
+    if let Some(url) = item
+        .url
+        .as_deref()
+        .and_then(|url| remote_cover_url(relay_url, url))
+    {
+        if let Ok(image) =
+            load_discovery_cover(&provider, cache, relay, DiscoveryCover::Remote(url)).await
+        {
+            return Some(image);
+        }
+    }
+    let same = |title: &str, artist: &str| {
+        title.trim().to_lowercase() == item.title.trim().to_lowercase()
+            && artist.trim().to_lowercase() == item.artist.trim().to_lowercase()
+    };
+    if item.imported {
+        let cover = if item.kind == "album" {
+            let albums = match library {
+                Library::Plex(plex) => plex.library_search(&item.title).await,
+                Library::Navidrome(client) => client.search(&item.title).await,
+            };
+            albums.ok().and_then(|result| {
+                result
+                    .albums
+                    .into_iter()
+                    .find(|album| same(&album.name, &album.artist))
+                    .and_then(|album| album.cover_art)
+            })
+        } else {
+            library.search(&item.title).await.ok().and_then(|songs| {
+                songs
+                    .into_iter()
+                    .find(|song| same(&song.title, &song.artist))
+                    .and_then(|song| song.cover_art)
+            })
+        };
+        if let Some(cover) = cover {
+            if let Ok(image) =
+                load_discovery_cover(&provider, cache, relay, DiscoveryCover::Library(cover)).await
+            {
+                return Some(image);
+            }
+        }
+    }
+    let query = format!("{} {}", item.title, item.artist);
+    let item = relay
+        .search(relay_url, &query, &item.kind)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|candidate| {
+            candidate.cover_url.is_some()
+                && (same(&candidate.title, &candidate.artist)
+                    || (candidate.artist.trim().to_lowercase()
+                        == item.artist.trim().to_lowercase()
+                        && candidate
+                            .title
+                            .to_lowercase()
+                            .starts_with(&format!("{} (", item.title.trim().to_lowercase()))))
+        })?;
+    load_discovery_cover(
+        &provider,
+        cache,
+        relay,
+        DiscoveryCover::Remote(remote_cover_url(relay_url, item.cover_url.as_deref()?)?),
+    )
+    .await
+    .ok()
+}
+
 impl Worker {
+    pub(super) fn update_activity_art(&mut self, sources: Vec<ActivityArtSource>) {
+        if self.activity_art_sources == sources {
+            return;
+        }
+        let old = std::mem::replace(&mut self.activity_art_sources, sources.clone());
+        let reuse: Vec<_> = sources
+            .iter()
+            .map(|source| old.iter().position(|item| item == source))
+            .collect();
+        let generation = self.activity_art_generation.clone();
+        let id = generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let load = self.activity_art_generation.clone();
+        let window = self.window.clone();
+        let library = self.library.clone();
+        let slots = self.discovery_slots.clone();
+        let cache = self.cache.clone();
+        let relay = self.relay.clone();
+        let url = self.relay_url.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let _ = self.window.upgrade_in_event_loop(move |ui| {
+            if load.load(Ordering::Relaxed) != id {
+                return;
+            }
+            let old = ui.get_activity_covers();
+            let images: Vec<_> = reuse
+                .into_iter()
+                .map(|index| {
+                    index
+                        .and_then(|index| old.row_data(index))
+                        .unwrap_or_default()
+                })
+                .collect();
+            ui.set_request_art(images.first().cloned().unwrap_or_default());
+            ui.set_activity_covers(ModelRc::new(VecModel::from(images.clone())));
+            let Some(library) = library else { return };
+            for (index, (source, image)) in sources.into_iter().zip(images).enumerate() {
+                if image.size().width > 0 {
+                    continue;
+                }
+                let (generation, window, library, slots, cache, relay, url) = (
+                    generation.clone(),
+                    window.clone(),
+                    library.clone(),
+                    slots.clone(),
+                    cache.clone(),
+                    relay.clone(),
+                    url.clone(),
+                );
+                runtime.spawn(async move {
+                    let Ok(_permit) = slots.acquire().await else {
+                        return;
+                    };
+                    if generation.load(Ordering::Relaxed) != id {
+                        return;
+                    }
+                    let Ok(Some(image)) = tokio::time::timeout(
+                        Duration::from_secs(12),
+                        activity_cover(&library, &cache, &relay, &url, source),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let _ = window.upgrade_in_event_loop(move |ui| {
+                        if generation.load(Ordering::Relaxed) == id {
+                            let image = to_slint_image(mask_cover(image, 19.0));
+                            ui.get_activity_covers().set_row_data(index, image.clone());
+                            if index == 0 {
+                                ui.set_request_art(image);
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+
     pub(super) fn open_search_view(&mut self, view: View, section: &str, title: &str) {
         if self.back.len() == 12 {
             self.back.remove(0);
@@ -23,35 +227,56 @@ impl Worker {
         self.history();
     }
 
-    pub(super) async fn find_requests(
-        &mut self,
-        query: String,
-        albums: bool,
-    ) -> Result<(), String> {
-        if self.relay_url.is_empty() {
-            return Err("Configura Music Request primero".into());
+    pub(super) fn cancel_request_search(&mut self) {
+        self.discovery_revision = self.discovery_revision.wrapping_add(1);
+        if let Some(task) = self.discovery_task.take() {
+            task.abort();
         }
-        let query = query.trim().to_owned();
+    }
+
+    pub(super) fn find_requests(&mut self, query: String, albums: bool) {
+        self.cancel_request_search();
         self.discovery_query = query.clone();
         self.discovery_album_mode = albums;
         self.discovery_album.clear();
         self.discovery.clear();
-        if !query.is_empty() {
-            self.discovery = self
-                .relay
-                .search(
-                    &self.relay_url,
-                    &query,
-                    if albums { "album" } else { "track" },
-                )
-                .await?;
+        if query.trim().is_empty() || self.relay_url.is_empty() {
+            self.publish_discovery("");
+            return;
         }
-        self.publish_discovery(if !query.is_empty() && self.discovery.is_empty() {
-            "Sin resultados"
-        } else {
-            ""
-        });
-        Ok(())
+        self.publish_discovery("Buscando…");
+        let relay = self.relay.clone();
+        let url = self.relay_url.clone();
+        let revision = self.discovery_revision;
+        let input = self.input.clone();
+        self.discovery_task = Some(tokio::spawn(async move {
+            let result = relay
+                .search(&url, query.trim(), if albums { "album" } else { "track" })
+                .await;
+            let _ = input.send(Input::RequestSearchReady(revision, result));
+        }));
+    }
+
+    pub(super) fn finish_request_search(
+        &mut self,
+        revision: i32,
+        result: Result<Vec<MusicReqSearchItem>, String>,
+    ) {
+        if revision == self.discovery_revision {
+            self.discovery_task = None;
+            let message = match result {
+                Ok(items) => {
+                    self.discovery = items;
+                    if self.discovery.is_empty() {
+                        "Sin resultados".into()
+                    } else {
+                        String::new()
+                    }
+                }
+                Err(error) => error,
+            };
+            self.publish_discovery(&message);
+        }
     }
 
     pub(super) async fn request_result(&mut self, index: i32, action: &str) -> Result<(), String> {
@@ -61,7 +286,14 @@ impl Worker {
             .cloned()
             .ok_or("El resultado ya no está disponible")?;
         match action {
-            "artist" => self.find_requests(item.artist, true).await?,
+            "artist" => {
+                let query = item.artist.clone();
+                let _ = self.window.upgrade_in_event_loop(move |window| {
+                    window.set_request_query(query.into());
+                    window.set_request_albums(true);
+                });
+                self.find_requests(item.artist, true);
+            }
             "album" => {
                 let album = if item.item_type == "album" {
                     item
@@ -268,22 +500,28 @@ impl Worker {
         let covers = self
             .discovery
             .iter()
-            .map(|item| item.cover_url.clone().map(DiscoveryCover::Remote))
+            .map(|item| {
+                item.cover_url
+                    .as_deref()
+                    .and_then(|url| remote_cover_url(&self.relay_url, url))
+                    .map(DiscoveryCover::Remote)
+            })
             .collect();
         let query = self.discovery_query.clone();
         let album = self.discovery_album.clone();
-        let mode = self.discovery_album_mode;
-        let _ = self.window.upgrade_in_event_loop(move |window| {
-            window.set_request_query(query.into());
-            window.set_request_albums(mode);
-            window.set_request_album(album.into());
-        });
-        self.show_discovery(None, rows, covers, message.into());
+        self.show_discovery(
+            None,
+            Some((query, self.discovery_album_mode, album)),
+            rows,
+            covers,
+            message.into(),
+        );
     }
 
     pub(super) fn show_discovery(
         &self,
         spotlight: Option<String>,
+        request: Option<(String, bool, String)>,
         rows: Vec<DiscoverItem>,
         covers: Vec<Option<DiscoveryCover>>,
         message: String,
@@ -308,7 +546,13 @@ impl Worker {
                 window.set_spotlight_rows(rows);
                 window.set_spotlight_art(art);
                 window.set_spotlight_message(message.into());
-            } else {
+            } else if let Some((query, albums, album)) = request {
+                if window.get_request_query().as_str() != query
+                    || window.get_request_albums() != albums
+                {
+                    return;
+                }
+                window.set_request_album(album.into());
                 window.set_request_results(rows);
                 window.set_request_covers(art);
                 window.set_request_message(message.into());
@@ -320,7 +564,7 @@ impl Worker {
         let window = self.window.clone();
         let cache = self.cache.clone();
         let relay = self.relay.clone();
-        let slots = self.tile_slots.clone();
+        let slots = self.discovery_slots.clone();
         let mut grouped = Vec::<(DiscoveryCover, Vec<usize>)>::new();
         let mut by_cover = std::collections::HashMap::new();
         for (index, cover) in covers.into_iter().enumerate() {
@@ -330,35 +574,27 @@ impl Worker {
         }
         grouped.extend(by_cover);
         grouped.sort_by_key(|(_, indices)| indices[0]);
-        tokio::spawn(async move {
-            for (cover, indices) in grouped {
+        for (cover, indices) in grouped {
+            let (slots, generation, provider, cache, relay, window, spotlight) = (
+                slots.clone(),
+                generation.clone(),
+                provider.clone(),
+                cache.clone(),
+                relay.clone(),
+                window.clone(),
+                spotlight.clone(),
+            );
+            tokio::spawn(async move {
                 let Ok(_permit) = slots.acquire().await else {
                     return;
                 };
                 if generation.load(Ordering::Relaxed) != id {
                     return;
                 }
-                let image = match cover {
-                    DiscoveryCover::Library(cover) => {
-                        let Ok(path) = cached_cover(&provider, &cache, &cover, 96).await else {
-                            continue;
-                        };
-                        tokio::task::spawn_blocking(move || decode_cover(path, 96)).await
-                    }
-                    DiscoveryCover::Remote(url) => {
-                        let Ok((bytes, _)) = relay.fetch_image_bytes(&url).await else {
-                            continue;
-                        };
-                        tokio::task::spawn_blocking(move || {
-                            let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-                                .with_guessed_format()
-                                .map_err(|error| error.to_string())?;
-                            decode_image(reader, 96)
-                        })
-                        .await
-                    }
+                let Ok(image) = load_discovery_cover(&provider, &cache, &relay, cover).await else {
+                    return;
                 };
-                let Ok(Ok(image)) = image else { continue };
+
                 let control = generation.clone();
                 let query = spotlight.clone();
                 let _ = window.upgrade_in_event_loop(move |window| {
@@ -380,7 +616,7 @@ impl Worker {
                         art.set_row_data(index, image.clone());
                     }
                 });
-            }
-        });
+            });
+        }
     }
 }

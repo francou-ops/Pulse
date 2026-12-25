@@ -62,8 +62,8 @@ export component AlbumCard inherits Rectangle {
         interval: 48ms; running: true;
         triggered => { self.stop(); root.request-cover(); }
     }
-    changed generation => { cover-delay.restart(); }
-    changed index => { cover-delay.restart(); }
+    changed generation => { cover-delay.stop(); cover-delay.start(); }
+    changed index => { cover-delay.stop(); cover-delay.start(); }
     VerticalLayout {
         padding: 8px;
         Cover {
@@ -192,8 +192,12 @@ export component Pill inherits Rectangle {
     HorizontalLayout {
         x: 0; y: 0; width: parent.width; height: parent.height;
         alignment: center; padding-left: 14px; padding-right: 14px; spacing: 8px;
-        if root.icon.width > 0: Image {
-            width: 16px; height: 16px; source: root.icon; colorize: root.selected ? #0b0b0f : #ffffffb3;
+        if root.icon.width > 0: Rectangle {
+            width: 16px;
+            Image {
+                y: (parent.height - self.height) / 2; width: 16px; height: 16px;
+                source: root.icon; colorize: root.selected ? #0b0b0f : #ffffffb3;
+            }
         }
         caption := Text { vertical-alignment: center; text: root.label; color: root.selected ? #0b0b0f : #ffffffb3; font-size: 12px; font-weight: 600; }
     }
@@ -252,8 +256,8 @@ export component TrackRow inherits Rectangle {
         interval: 48ms; running: true;
         triggered => { self.stop(); root.request-cover(); }
     }
-    changed generation => { cover-delay.restart(); }
-    changed index => { cover-delay.restart(); }
+    changed generation => { cover-delay.stop(); cover-delay.start(); }
+    changed index => { cover-delay.stop(); cover-delay.start(); }
     area := TouchArea {
         mouse-cursor: pointer;
         double-clicked => { root.play(); }
@@ -353,6 +357,7 @@ export component TrackRow inherits Rectangle {
 
 export component ActivityCard inherits Rectangle {
     in property <RequestPreview> job;
+    in property <image> artwork;
     in property <color> accent;
     in property <bool> expandable: true;
     in property <float> progress: job.progress;
@@ -364,8 +369,14 @@ export component ActivityCard inherits Rectangle {
     border-radius: 12px; border-width: 1px; border-color: #ffffff0f;
     background: area.has-hover ? #ffffff0f : #ffffff08;
     area := TouchArea { enabled: root.expandable; mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
+    if root.expandable: Cover {
+        x: 10px; y: 10px; width: 52px; height: 52px; radius: 10px; artwork: root.artwork;
+        if root.artwork.width == 0: Image {
+            width: 18px; height: 18px; source: @image-url("icons/Disc3.svg"); colorize: #ffffff55;
+        }
+    }
     VerticalLayout {
-        padding: 10px; spacing: 4px; alignment: start;
+        padding: 10px; padding-left: root.expandable ? 72px : 10px; spacing: 4px; alignment: start;
         HorizontalLayout {
             spacing: 8px;
             Text { text: root.job.title; color: #ffffff; font-size: 14px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }

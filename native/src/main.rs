@@ -15,7 +15,7 @@ mod models;
 mod music_req;
 mod plex;
 mod plex_auth;
-use discovery::DiscoveryCover;
+use discovery::{ActivityArtSource, DiscoveryCover};
 mod session;
 #[path = "../../src-tauri/src/subsonic.rs"]
 mod subsonic;
@@ -45,7 +45,7 @@ slint::include_modules!();
 const PAGE: usize = 24;
 const GRID_COVER: u32 = 420;
 const TRACK_COVER: u32 = 96;
-const GRID_COVERS_IN_MEMORY: usize = 16;
+const GRID_COVERS_IN_MEMORY: usize = PAGE;
 const TRACK_COVERS_IN_MEMORY: usize = 40;
 
 #[derive(Clone)]
@@ -169,6 +169,7 @@ enum Input {
     Spotlight(String),
     SpotlightReady(u64, String, Result<models::SearchResults, String>),
     RequestSearch(String, bool),
+    RequestSearchReady(i32, Result<Vec<MusicReqSearchItem>, String>),
     RequestResult(i32, String),
     RequestBack,
     SpotlightPlay(String, usize, bool),
@@ -356,13 +357,18 @@ struct Worker {
     discovery_album_mode: bool,
     pending_requests: std::collections::HashMap<(String, String, String), Instant>,
     discovery_generation: Arc<AtomicI32>,
+    discovery_task: Option<tokio::task::JoinHandle<()>>,
+    discovery_revision: i32,
+    spotlight_task: Option<tokio::task::JoinHandle<()>>,
     spotlight_generation: Arc<AtomicI32>,
     spotlight_query: String,
     relay: music_req::MusicReqClient,
     relay_url: String,
     home_requests: Vec<MusicReqJob>,
     requests_loading: bool,
-    request_art_url: Option<String>,
+    activity_art_sources: Vec<ActivityArtSource>,
+    activity_art_generation: Arc<AtomicI32>,
+    discovery_slots: Arc<tokio::sync::Semaphore>,
     download_quality: StreamingQuality,
     prefer_offline: bool,
     playlists: Vec<Playlist>,
@@ -660,8 +666,12 @@ impl Worker {
         self.queued_downloads = downloads;
         self.library = Some(library);
         self.playlists.clear();
+        self.cancel_request_search();
         self.discovery.clear();
         self.pending_requests.clear();
+        if let Some(task) = self.spotlight_task.take() {
+            task.abort();
+        }
         self.spotlight.clear();
         self.discovery_generation.fetch_add(1, Ordering::Relaxed);
         self.spotlight_generation.fetch_add(1, Ordering::Relaxed);
@@ -1014,6 +1024,7 @@ impl Worker {
                     | Input::Lyrics(_)
                     | Input::PollRequests
                     | Input::RequestsReady(..)
+                    | Input::RequestSearchReady(..)
                     | Input::DownloadFinished(..)
             )
         {
@@ -1101,19 +1112,59 @@ impl Worker {
                 self.track_page(&client, 0).await?;
             }
             Input::Spotlight(query) => {
+                if let Some(task) = self.spotlight_task.take() {
+                    task.abort();
+                }
                 self.spotlight_query = query.clone();
                 self.spotlight.clear();
                 self.spotlight_generation.fetch_add(1, Ordering::Relaxed);
                 let input = self.input.clone();
                 let epoch = self.account_epoch;
                 if !query.trim().is_empty() {
-                    tokio::spawn(async move {
-                        let result = match client {
-                            Library::Navidrome(client) => client.search(query.trim()).await,
-                            Library::Plex(client) => client.library_search(query.trim()).await,
+                    self.spotlight_task = Some(tokio::spawn(async move {
+                        let term = query.trim();
+                        let offline = client
+                            .playback()
+                            .downloads()
+                            .map(|store| {
+                                let term = term.to_lowercase();
+                                store
+                                    .list()
+                                    .into_iter()
+                                    .map(|item| item.song)
+                                    .filter(|song| {
+                                        format!("{} {} {}", song.title, song.album, song.artist)
+                                            .to_lowercase()
+                                            .contains(&term)
+                                    })
+                                    .take(15)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let result = match &client {
+                            Library::Navidrome(client) => client.search(term).await,
+                            Library::Plex(client) => client.library_search(term).await,
+                        };
+                        let result = match result {
+                            Err(_) if !offline.is_empty() => Ok(models::SearchResults {
+                                artists: Vec::new(),
+                                albums: Vec::new(),
+                                songs: offline,
+                            }),
+                            Ok(mut results) => {
+                                let local: HashSet<_> =
+                                    offline.iter().map(|song| song.id.as_str()).collect();
+                                results
+                                    .songs
+                                    .retain(|song| !local.contains(song.id.as_str()));
+                                results.songs.splice(0..0, offline);
+                                results.songs.truncate(15);
+                                Ok(results)
+                            }
+                            result => result,
                         };
                         let _ = input.send(Input::SpotlightReady(epoch, query, result));
-                    });
+                    }));
                 }
             }
             Input::SpotlightReady(epoch, query, result) => {
@@ -1187,7 +1238,7 @@ impl Worker {
                         .iter()
                         .map(|hit| hit.cover().map(DiscoveryCover::Library))
                         .collect();
-                    self.show_discovery(Some(query), rows, covers, message);
+                    self.show_discovery(Some(query), None, rows, covers, message);
                 }
             }
             Input::SpotlightPlay(query, index, original) => {
@@ -1233,10 +1284,12 @@ impl Worker {
                         .upgrade_in_event_loop(|window| window.set_spotlight_open(false));
                 }
             }
-            Input::RequestSearch(query, albums) => self.find_requests(query, albums).await?,
+            Input::RequestSearch(query, albums) => self.find_requests(query, albums),
+            Input::RequestSearchReady(revision, result) => {
+                self.finish_request_search(revision, result)
+            }
             Input::RequestBack => {
                 self.find_requests(self.discovery_query.clone(), self.discovery_album_mode)
-                    .await?
             }
             Input::RequestResult(index, action) => self.request_result(index, &action).await?,
             Input::Browse(name) if name == "more" || name == "earlier" => {
@@ -1427,12 +1480,15 @@ impl Worker {
                 self.session
                     .set("music_req_url", &url)
                     .map_err(|error| error.to_string())?;
+                self.cancel_request_search();
+                self.discovery.clear();
+                self.discovery_album.clear();
                 self.relay_url = url.clone();
                 self.home_requests.clear();
                 self.pending_requests.clear();
                 self.requests_loading = false;
                 self.publish_activity();
-                self.update_request_art();
+                self.find_requests(self.discovery_query.clone(), self.discovery_album_mode);
                 let has_key = !url.is_empty() && config::load_music_req_api_key(&url).is_some();
                 let _ = self.window.upgrade_in_event_loop(move |window| {
                     window.set_relay_key_saved(has_key);
@@ -1456,7 +1512,6 @@ impl Worker {
                     }
                 }
                 self.publish_activity();
-                self.update_request_art();
             }
             Input::RequestsReady(..) => {}
             Input::RequestAction(id, action) => {
@@ -1847,7 +1902,7 @@ impl Worker {
         });
     }
 
-    fn publish_activity(&self) {
+    fn publish_activity(&mut self) {
         self.refresh_discovery_status();
         let mut jobs: Vec<_> = self.home_requests.iter().collect();
         jobs.sort_by_key(|job| request_order(&job.status));
@@ -1863,7 +1918,19 @@ impl Worker {
             (running, 0, _) => format!("{running} en curso"),
             (running, queued, _) => format!("{running} en curso · {queued} en espera"),
         };
-        let requests: Vec<_> = jobs.into_iter().map(request_row).collect();
+        let requests: Vec<_> = jobs.iter().map(|job| request_row(job)).collect();
+        let sources = jobs
+            .iter()
+            .map(|job| ActivityArtSource {
+                id: job.job_id.clone(),
+                title: job.title.clone(),
+                artist: job.artist.clone(),
+                kind: job.item_type.clone().unwrap_or_else(|| "track".into()),
+                imported: job.status == "done",
+                url: job.cover_url.clone(),
+            })
+            .collect();
+        self.update_activity_art(sources);
         let local: Vec<_> = self
             .queued_downloads
             .iter()
@@ -1893,49 +1960,6 @@ impl Worker {
             window.set_activity_jobs(ModelRc::new(VecModel::from(requests)));
             window.set_local_jobs(ModelRc::new(VecModel::from(local)));
             window.set_activity_error("".into());
-        });
-    }
-
-    fn update_request_art(&mut self) {
-        let url = self
-            .home_requests
-            .iter()
-            .min_by_key(|job| request_order(&job.status))
-            .and_then(|job| job.cover_url.clone())
-            .filter(|url| !url.is_empty());
-        if self.request_art_url == url {
-            return;
-        }
-        self.request_art_url = url.clone();
-        let expected = url.clone().unwrap_or_default();
-        let _ = self.window.upgrade_in_event_loop(move |window| {
-            window.set_request_art_key(expected.into());
-            window.set_request_art(slint::Image::default());
-        });
-        let Some(url) = url else { return };
-        let relay = self.relay.clone();
-        let window = self.window.clone();
-        tokio::spawn(async move {
-            let Ok((bytes, _)) = relay.fetch_image_bytes(&url).await else {
-                return;
-            };
-            let Ok(Some(pixels)) = tokio::task::spawn_blocking(move || {
-                let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-                    .with_guessed_format()
-                    .ok()?;
-                decode_image(reader, 96)
-                    .ok()
-                    .map(|image| mask_cover(image, 22.0))
-            })
-            .await
-            else {
-                return;
-            };
-            let _ = window.upgrade_in_event_loop(move |window| {
-                if window.get_request_art_key().as_str() == url {
-                    window.set_request_art(to_slint_image(pixels));
-                }
-            });
         });
     }
 
@@ -2067,9 +2091,11 @@ impl Worker {
             let provider = library.playback();
             let fetched_size = if size == GRID_COVER { 512 } else { TRACK_COVER };
             let single = if let Some(cover) = cover {
-                cached_cover(&provider, &cache, &cover, fetched_size)
-                    .await
-                    .ok()
+                let mut result = cached_cover(&provider, &cache, &cover, fetched_size).await;
+                if result.is_err() && generation.load(Ordering::Relaxed) == id {
+                    result = cached_cover(&provider, &cache, &cover, size).await;
+                }
+                result.ok()
             } else {
                 None
             };
@@ -2309,7 +2335,7 @@ impl Worker {
                     let Some(message) = message else { break };
                     if matches!(message, Input::Exit) { break; }
                     let busy = !matches!(message, Input::Spotlight(_) | Input::SpotlightReady(..) | Input::Artwork(..) | Input::Tile(..) | Input::TileComplete(..)
-                        | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..)
+                        | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..) | Input::RequestSearch(..) | Input::RequestSearchReady(..)
                         | Input::StartPlex | Input::CancelPlex | Input::PlexAuthorized(..) | Input::PlexSelected(..));
                     let connection = matches!(message, Input::Connect(..) | Input::PickPlex(_));
                     let activity = matches!(message, Input::RequestAction(..) | Input::DownloadFinished(..));
@@ -2883,7 +2909,9 @@ fn main() -> anyhow::Result<()> {
         relay_url,
         home_requests: Vec::new(),
         requests_loading: false,
-        request_art_url: None,
+        activity_art_sources: Vec::new(),
+        activity_art_generation: Arc::new(AtomicI32::new(0)),
+        discovery_slots: Arc::new(tokio::sync::Semaphore::new(3)),
         download_quality,
         prefer_offline,
         playlists: Vec::new(),
@@ -2897,6 +2925,9 @@ fn main() -> anyhow::Result<()> {
         discovery_album_mode: false,
         pending_requests: Default::default(),
         discovery_generation: Arc::new(AtomicI32::new(0)),
+        discovery_task: None,
+        discovery_revision: 0,
+        spotlight_task: None,
         spotlight_generation: Arc::new(AtomicI32::new(0)),
         spotlight_query: String::new(),
         back: Vec::new(),
