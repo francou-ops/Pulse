@@ -10,15 +10,12 @@ GitHub Actions genera un DMG para Apple Silicon. Arrastra **Pulse Native.app** a
 
 ## Implementación actual
 
-- Inicio recupera las tarjetas de continuación y solicitudes, y las secciones «Escuchados recientemente», «Añadidos hace poco» y «Más escuchados» en Navidrome. Plex muestra los álbumes añadidos recientemente mientras se integra la lectura de su historial.
-- La biblioteca usa filas y cuadrículas virtualizadas, de tres a seis columnas según el ancho. Las carátulas se solicitan al entrar en el área visible, con hasta tres cargas simultáneas, a 260 px para la cuadrícula y 96 px para el reproductor. Se retienen hasta 36 carátulas de cuadrícula en Inicio o 24 en una página de biblioteca. La caché de disco conserva su límite de 250 MB.
-- Las carátulas llevan una máscara alfa porque el renderizador por software de Slint 1.13 recorta elementos hijos en rectángulo. El fondo replica los dos degradados elípticos de React en una máscara de alfa fija con el acento de la pista. En macOS, Winit integra los botones nativos en la franja superior y Slint usa Helvetica Neue como tipografía del sistema.
-- La barra lateral y el reproductor usan las proporciones y los iconos Lucide del escritorio original. El progreso se dibuja desde el borde izquierdo y permite buscar con clic o arrastre. El control de volumen admite arrastre, rueda y silencio.
-- La biblioteca conserva la búsqueda de canciones, los favoritos, la lectura de playlists y la paginación de álbumes, junto con el motor Rodio, la integración multimedia y el cliente OpenSubsonic.
-- SQLite guarda el servidor elegido y, por cuenta, la cola, el índice y la posición. Al abrir Pulse, restaura en pausa.
-- El motor lee las descargas existentes desde archivos. Las transferencias se escriben por fragmentos en un archivo temporal. Para FLAC original con el tipo MIME correspondiente, el decodificador empieza al recibir el primer tramo. Los demás formatos esperan el archivo completo en disco. Falta validar la recuperación ante pérdidas de red durante FLAC.
-- La cola local de descargas en calidad original se persiste en SQLite. El botón de servidor permite ignorar las copias locales y Descargas lee solo la copia local si se elige esa fuente.
-- La vista de solicitudes reutiliza Music Request para consultar trabajos y pedir pistas ausentes. Indica el endpoint mediante PULSE_MUSIC_REQ_URL. La app nativa mantiene una carátula activa en pantalla.
+- Inicio incluye la tarjeta de continuación y la pila de actividad. Al abrirla se ven las descargas locales y las solicitudes de Music Request, con filtros, progreso y acciones sobre las solicitudes. Configura la URL y, si corresponde, la clave en Ajustes. También se admite `PULSE_MUSIC_REQ_URL`.
+- Las cuadrículas y listas virtualizadas cargan carátulas según la visibilidad. Las cuadrículas piden imágenes de 512 px y conservan hasta 24 carátulas de 420 px; las filas mantienen hasta 64 de 96 px. Las listas de canciones muestran la carátula, la duración y las acciones al pasar el cursor. Favoritos incluye filtros de género y «Reproducir todo». Las playlists tienen carátulas en cuadrícula y una cabecera en el detalle. Navidrome permite crearlas y añadir pistas.
+- El renderizador por software aplica bordes redondeados mediante máscaras alfa. En macOS se usa San Francisco si el sistema ofrece `SFNS.ttf`; Slint usa la fuente disponible del sistema como alternativa.
+- El reproductor mantiene el valor elegido hasta que el motor confirma el volumen o el salto de posición. La insignia de calidad permite seleccionar Original, MP3 320, 192 o 128 en Navidrome y aplicar el cambio a la pista actual o a la siguiente. Plex reproduce el archivo original.
+- El micrófono abre las letras proporcionadas por Navidrome. Las líneas sincronizadas siguen la posición y permiten saltar a su marca. La cola de reproducción también se puede abrir desde la barra.
+- Descargas muestra el espacio utilizado y permite escoger la calidad por defecto en Navidrome y preferir la copia local. Las transferencias se guardan por fragmentos y la cola se persiste en SQLite. La restauración de sesión conserva la cola y la posición en pausa.
 
 ## Plex
 
@@ -28,8 +25,8 @@ El historial se registra al terminar una pista. Queda integrar la lectura del hi
 
 ## Pendiente antes de reemplazar Pulse estable
 
-- Comparar la vista previa con Pulse original en un Mac real. Quedan por comprobar la tipografía, la integración de los controles de ventana y las interacciones con Plex, Navidrome y Music Request. La vista de solicitudes todavía usa el resumen y el listado nativos.
-- Completar los menús contextuales de las carátulas, el reproductor ampliado, las letras y Pulse Connect.
-- Completar Opus configurable, la gestión de trabajos fallidos en la interfaz y las operaciones de escritura de playlists que faltan.
+- Comparar la vista previa con Pulse original en un Mac real. Quedan por comprobar la tipografía, la integración de los controles de ventana y las interacciones con Plex, Navidrome y Music Request. Comprobar en particular el arrastre del progreso y el volumen, la nueva tipografía y el seguimiento de letras.
+- Completar los menús contextuales de álbumes, el reproductor ampliado, el soporte de letras en Plex y Pulse Connect.
+- Completar Opus configurable y las operaciones de edición de playlists que faltan.
 - Validar el binario de release con bibliotecas de 1.000 y 10.000 pistas. Registrar todos los procesos asociados después de abrir, tras recorrer la biblioteca y después de reproducir FLAC al menos cinco minutos. En Linux registrar PSS y RSS por separado. En macOS registrar la memoria de Monitor de Actividad y describir cómo se identificaron los procesos.
 - Comparar reposo, reproducción y el máximo durante navegación. El presupuesto de 100 MB para el conjunto de procesos sigue pendiente de mediciones reales.

@@ -1,0 +1,380 @@
+import { Button, ListView } from "std-widgets.slint";
+
+export struct LibraryRow { title: string, subtitle: string, artwork: image, song-id: string, duration: string, starred: bool, downloaded: bool }
+export struct RequestPreview { id: string, title: string, artist: string, status: string, detail: string, progress: float, failed: bool, active: bool }
+export struct PlaylistOption { id: string, name: string }
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint: #ffffffbf;
+    in property <length> icon-size: 16px;
+    in property <bool> prominent;
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> has-hover: hit.has-hover;
+    callback activate();
+    width: prominent ? 36px : 28px;
+    height: self.width;
+    border-radius: prominent ? self.width / 2 : 8px;
+    background: prominent ? (hit.pressed ? #e6e6ea : #ffffff) : (hit.has-hover ? #ffffff12 : transparent);
+    opacity: enabled ? 1 : 0.4;
+    animate background { duration: 150ms; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.activate(); } }
+    Image {
+        width: root.icon-size; height: self.width;
+        source: root.icon;
+        colorize: root.prominent ? #0b0b0f : hit.has-hover ? #ffffff : root.tint;
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+
+export component Cover inherits Rectangle {
+    in property <image> artwork;
+    in property <length> radius: 12px;
+    border-radius: radius;
+    background: #1c1c26;
+    Image {
+        source: root.artwork; image-fit: fill;
+        x: 0; y: 0; width: parent.width; height: parent.height;
+    }
+}
+
+export component AlbumCard inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> generation;
+    in property <int> index;
+    in property <bool> can-play;
+    callback activate(bool);
+    callback request-cover();
+    border-radius: 16px;
+    background: hit.has-hover || play-hover.has-hover ? #ffffff0d : transparent;
+    animate background { duration: 150ms; }
+    init => { root.request-cover(); }
+    changed generation => { root.request-cover(); }
+    changed index => { root.request-cover(); }
+    VerticalLayout {
+        padding: 8px;
+        Cover {
+            width: parent.width - 16px; height: self.width;
+            artwork: root.entry.artwork;
+        }
+        VerticalLayout {
+            padding-top: 10px; padding-left: 2px; padding-right: 2px;
+            Text { text: root.entry.title; color: #fffffff2; font-size: 13.5px; font-weight: 500; height: 20px; overflow: elide; }
+            Text { text: root.entry.subtitle; color: #ffffff73; font-size: 12px; height: 16px; overflow: elide; }
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activate(false); } }
+    play-hover := TouchArea {
+        x: parent.width - 58px; y: parent.width - 58px;
+        width: 40px; height: 40px;
+        enabled: root.can-play;
+        mouse-cursor: pointer;
+        clicked => { root.activate(true); }
+    }
+    Rectangle {
+        x: play-hover.x; y: play-hover.y + (self.opacity > 0 ? 0px : 6px);
+        width: 40px; height: 40px; border-radius: 20px; background: #ffffff;
+        opacity: root.can-play && (hit.has-hover || play-hover.has-hover) ? 1 : 0;
+        animate opacity, y { duration: 200ms; }
+        Image { width: 16px; height: 16px; x: 13px; source: @image-url("icons/Play.svg"); colorize: #0b0b0f; }
+    }
+}
+
+export component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> expanded: true;
+    in property <image> icon;
+    in property <color> tint;
+    callback activate();
+    height: 36px;
+    border-radius: 12px;
+    background: selected ? #ffffff1a : hit.has-hover ? #ffffff0d : transparent;
+    animate background { duration: 150ms; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.activate(); }
+    Image { x: root.expanded ? 10px : (parent.width - self.width) / 2; width: 17px; height: 17px; source: root.icon; colorize: root.tint; }
+    if root.expanded: Text {
+        x: 39px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.label;
+        color: root.selected ? #ffffff : hit.has-hover ? #ffffffe6 : #ffffff8c;
+        font-size: 13px; font-weight: 500;
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+
+export component RangeBar inherits Rectangle {
+    in property <float> value;
+    in property <color> tint;
+    in property <bool> scrubbing;
+    out property <float> shown: displayed;
+    out property <bool> dragging: hit.pressed;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback commit(float);
+    height: 16px;
+    private property <float> pointer-value: clamp(hit.mouse-x / max(1px, self.width), 0, 1);
+    private property <float> displayed: hit.pressed ? pointer-value : clamp(value, 0, 1);
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: "\{round(displayed * 100)}%";
+    Rectangle {
+        x: 0; width: parent.width;
+        height: root.scrubbing && hit.has-hover ? 5px : 4px;
+        border-radius: 3px; background: root.scrubbing ? #ffffff26 : #ffffff24;
+        clip: true;
+        animate height { duration: 150ms; }
+        if root.scrubbing: Rectangle {
+            x: 0; y: 0; width: parent.width * root.displayed; height: parent.height;
+            border-radius: 3px; background: root.tint;
+        }
+    }
+    Rectangle {
+        x: root.scrubbing ? root.width * root.displayed - self.width / 2 : (root.width - self.width) * root.displayed;
+        width: 12px; height: 12px; border-radius: 6px; background: #ffffff;
+        opacity: root.enabled && (!root.scrubbing || hit.has-hover || hit.pressed) ? 1 : 0;
+        animate opacity { duration: 120ms; }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        moved => { if (self.pressed && !root.scrubbing) { root.commit(root.pointer-value); } }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left
+                && (event.kind == PointerEventKind.up || (!root.scrubbing && event.kind == PointerEventKind.down))) {
+                root.commit(root.pointer-value);
+            }
+        }
+        scroll-event(event) => {
+            if (!root.scrubbing && event.delta-y != 0px) {
+                root.commit(clamp(root.value + (event.delta-y > 0px ? 0.04 : -0.04), 0, 1));
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback activate();
+    height: 26px;
+    border-radius: self.height / 2;
+    border-width: selected ? 0px : 1px;
+    border-color: #ffffff1a;
+    background: selected ? (hit.has-hover ? #ececf1 : #ffffff) : hit.has-hover ? #ffffff1f : #ffffff0d;
+    animate background { duration: 150ms; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.activate(); } }
+    HorizontalLayout {
+        alignment: center; padding-left: 14px; padding-right: 14px; spacing: 8px;
+        if root.icon.width > 0: Image {
+            width: 16px; height: 16px; source: root.icon; colorize: root.selected ? #0b0b0f : #ffffffb3;
+        }
+        Text { text: root.label; color: root.selected ? #0b0b0f : #ffffffb3; font-size: 12px; font-weight: 600; }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+
+export component QualityOption inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> active;
+    in property <color> accent;
+    in property <bool> bordered;
+    callback activate();
+    border-radius: bordered ? 12px : 8px;
+    border-width: bordered ? 1px : 0px;
+    border-color: active ? accent.transparentize(0.35) : #ffffff1a;
+    background: active ? (bordered ? accent.transparentize(0.8) : #ffffff1a) :
+        hit.has-hover ? #ffffff12 : bordered ? #ffffff08 : transparent;
+    animate background { duration: 150ms; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.activate(); }
+    VerticalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 3px; alignment: center;
+        Text { text: root.label; font-size: 13px; font-weight: 600; color: root.active ? #ffffff : #ffffffbf; overflow: elide; }
+        Text { text: root.detail; font-size: 11px; color: #ffffff73; overflow: elide; }
+    }
+    if active && !bordered: Image {
+        x: parent.width - 26px; width: 14px; height: 14px; source: @image-url("icons/check.svg"); colorize: root.accent;
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+
+export component TrackRow inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> generation;
+    in property <int> index;
+    in property <bool> current;
+    in property <bool> playing;
+    in property <bool> from-downloads;
+    in property <bool> playlist-writes;
+    in property <[PlaylistOption]> playlists;
+    in property <color> accent;
+    private property <bool> hovered: area.has-hover || cover-hit.has-hover || add.has-hover || heart.has-hover || options.has-hover;
+    private property <bool> picking-playlist;
+    callback play();
+    callback action(string);
+    callback add-to-playlist(string);
+    callback request-cover();
+    height: 54px;
+    border-radius: 12px;
+    background: current ? #ffffff14 : hovered ? #ffffff0d : transparent;
+    animate background { duration: 150ms; }
+    init => { root.request-cover(); }
+    changed generation => { root.request-cover(); }
+    changed index => { root.request-cover(); }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => { root.play(); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                root.picking-playlist = false;
+                row-menu.show();
+            }
+        }
+    }
+    Cover {
+        x: 12px; y: 9px; width: 36px; height: 36px; radius: 9px; artwork: root.entry.artwork;
+        Rectangle {
+            border-radius: 9px;
+            background: #00000080;
+            opacity: root.hovered || root.current ? 1 : 0;
+            animate opacity { duration: 150ms; }
+            Image {
+                width: 14px; height: 14px;
+                source: root.current && root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg");
+            }
+        }
+    }
+    cover-hit := TouchArea {
+        x: 12px; y: 9px; width: 36px; height: 36px;
+        mouse-cursor: pointer; accessible-role: button; accessible-label: "Reproducir " + root.entry.title;
+        accessible-action-default => { root.play(); }
+        clicked => { root.play(); }
+    }
+    VerticalLayout {
+        x: 58px; width: max(0px, parent.width - 236px); height: parent.height;
+        alignment: center;
+        Text {
+            text: (root.entry.downloaded ? "✓ " : "") + root.entry.title;
+            color: root.current ? root.accent : #ffffffe6; font-size: 14px; font-weight: 500; height: 20px; overflow: elide;
+        }
+        Text { text: root.entry.subtitle; color: #ffffff73; font-size: 12px; height: 16px; overflow: elide; }
+    }
+    add := IconButton {
+        x: parent.width - 176px; y: 13px;
+        icon: @image-url("icons/list-plus.svg"); tint: #ffffff73; label: "Añadir a la cola";
+        visible: root.hovered;
+        activate => { root.action("queue"); }
+    }
+    heart := IconButton {
+        x: parent.width - 138px; y: 13px;
+        icon: root.entry.starred ? @image-url("icons/HeartFilled.svg") : @image-url("icons/Heart.svg");
+        tint: root.entry.starred ? #f472b6 : #ffffff59;
+        label: root.entry.starred ? "Quitar de favoritos" : "Añadir a favoritos";
+        visible: root.entry.starred || root.hovered;
+        activate => { root.action("star"); }
+    }
+    options := IconButton {
+        x: parent.width - 100px; y: 13px;
+        icon: @image-url("icons/ellipsis.svg"); tint: #ffffff73; label: "Más opciones";
+        visible: root.hovered;
+        activate => { root.picking-playlist = false; row-menu.show(); }
+    }
+    Text {
+        x: parent.width - 66px; width: 54px; height: parent.height;
+        text: root.entry.duration; color: #ffffff66; font-size: 12px; vertical-alignment: center; horizontal-alignment: right;
+    }
+    row-menu := PopupWindow {
+        x: parent.width - 236px; y: 28px; width: 224px;
+        height: root.picking-playlist ? min(242px, 48px + root.playlists.length * 34px) : 144px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            width: parent.width; height: parent.height; border-radius: 12px; background: #181821;
+            border-width: 1px; border-color: #ffffff1c;
+            VerticalLayout {
+                padding: 8px; spacing: 4px; alignment: start;
+                if !root.picking-playlist: Button { text: "Añadir a la cola"; clicked => { row-menu.close(); root.action("queue"); } }
+                if !root.picking-playlist && root.playlist-writes: Button {
+                    text: "Añadir a una playlist"; clicked => { root.picking-playlist = true; root.action("playlists"); }
+                }
+                if !root.picking-playlist: Button {
+                    text: root.from-downloads ? "Reproducir desde el servidor" : "Descargar";
+                    clicked => { row-menu.close(); root.action(root.from-downloads ? "server" : "download"); }
+                }
+                if !root.picking-playlist && root.from-downloads: Button {
+                    text: "Eliminar descarga"; clicked => { row-menu.close(); root.action("remove-download"); }
+                }
+                if root.picking-playlist: Button { text: "Atrás"; clicked => { root.picking-playlist = false; } }
+                if root.picking-playlist && root.playlists.length == 0: Text {
+                    text: "No hay playlists"; color: #ffffff8c; font-size: 12px; horizontal-alignment: center;
+                }
+                if root.picking-playlist && root.playlists.length > 0: ListView {
+                    for playlist in root.playlists: Button {
+                        height: 34px; text: playlist.name;
+                        clicked => { row-menu.close(); root.add-to-playlist(playlist.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ActivityCard inherits Rectangle {
+    in property <RequestPreview> job;
+    in property <color> accent;
+    in property <bool> expandable: true;
+    in property <float> progress: job.progress;
+    callback action(string, string);
+    private property <bool> expanded;
+    private property <bool> confirm-removal;
+    out property <length> card-height: expanded ? (job.id != "" ? 138px : 96px) : progress >= 0 ? 84px : 72px;
+    height: card-height;
+    border-radius: 12px; border-width: 1px; border-color: #ffffff0f;
+    background: area.has-hover ? #ffffff0f : #ffffff08;
+    area := TouchArea { enabled: root.expandable; mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
+    VerticalLayout {
+        padding: 10px; spacing: 4px; alignment: start;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: root.job.title; color: #ffffff; font-size: 14px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+            if root.expandable: Image { width: 14px; height: 14px; source: @image-url("icons/chevron-right.svg"); colorize: #ffffff8c; }
+        }
+        Text { text: root.job.artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
+        Text { text: root.job.status; color: root.job.failed ? #fda4af : root.accent; font-size: 12px; overflow: elide; }
+        if root.progress >= 0: Rectangle {
+            height: 5px; border-radius: 3px; background: #ffffff1a;
+            Rectangle { x: 0; width: parent.width * clamp(root.progress, 0, 1); border-radius: 3px; background: root.accent; }
+        }
+        if root.expanded && root.job.detail != "": Text {
+            text: root.job.detail; color: #ffffff8c; font-size: 12px; overflow: elide;
+        }
+        if root.expanded && root.job.id != "": HorizontalLayout {
+            alignment: end; spacing: 8px;
+            if root.job.failed: Button { text: "Reintentar"; clicked => { root.action(root.job.id, "retry"); } }
+            Button {
+                text: root.confirm-removal ? "Confirmar" : root.job.active ? "Cancelar solicitud" : "Quitar del historial";
+                clicked => {
+                    if (root.confirm-removal) { root.action(root.job.id, "remove"); root.confirm-removal = false; }
+                    else { root.confirm-removal = true; }
+                }
+            }
+        }
+    }
+}
+

@@ -1,163 +1,17 @@
-import { Button, CheckBox, LineEdit, ListView } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { IconButton, Cover, AlbumCard, MenuItem, RangeBar, Pill, QualityOption, TrackRow, ActivityCard,
+    LibraryRow, RequestPreview, PlaylistOption } from "widgets.slint";
+export { LibraryRow, RequestPreview, PlaylistOption }
 
-export struct LibraryRow { title: string, subtitle: string, artwork: image }
 export struct GridSection { title: string, count: int }
 export struct GridRow { first: int, count: int, title: string, summary: bool }
-export struct RequestPreview { title: string, artist: string, status: string, progress: float, failed: bool }
+export struct Lyric { time: float, text: string }
+export struct QueueRow { title: string, artist: string }
 
-component IconButton inherits Rectangle {
-    in property <image> icon;
-    in property <color> tint: #ffffffbf;
-    in property <length> icon-size: 16px;
-    in property <bool> prominent;
-    in property <bool> enabled: true;
-    in property <string> label;
-    callback activate();
-    width: prominent ? 36px : 28px;
-    height: self.width;
-    border-radius: prominent ? self.width / 2 : 8px;
-    background: prominent ? (hit.pressed ? #e6e6ea : #ffffff) : (hit.has-hover ? #ffffff12 : transparent);
-    opacity: enabled ? 1 : 0.4;
-    animate background { duration: 150ms; }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-enabled: enabled;
-    accessible-action-default => { if (enabled) { root.activate(); } }
-    Image {
-        width: root.icon-size; height: self.width;
-        source: root.icon;
-        colorize: root.prominent ? #0b0b0f : hit.has-hover ? #ffffff : root.tint;
-    }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
-}
-
-component Cover inherits Rectangle {
-    in property <image> artwork;
-    in property <length> radius: 12px;
-    border-radius: radius;
-    background: #1c1c26;
-    Image {
-        source: root.artwork;
-        width: parent.width; height: parent.height;
-    }
-}
-
-component AlbumCard inherits Rectangle {
-    in property <LibraryRow> entry;
-    in property <int> generation;
-    in property <int> index;
-    in property <bool> can-play;
-    callback activate(bool);
-    callback request-cover();
-    border-radius: 16px;
-    background: hit.has-hover || play-hover.has-hover ? #ffffff0d : transparent;
-    animate background { duration: 150ms; }
-    init => { root.request-cover(); }
-    changed generation => { root.request-cover(); }
-    changed index => { root.request-cover(); }
-    VerticalLayout {
-        padding: 8px;
-        Cover {
-            width: parent.width - 16px; height: self.width;
-            artwork: root.entry.artwork;
-        }
-        VerticalLayout {
-            padding-top: 10px; padding-left: 2px; padding-right: 2px;
-            Text { text: root.entry.title; color: #fffffff2; font-size: 13.5px; font-weight: 500; height: 20px; overflow: elide; }
-            Text { text: root.entry.subtitle; color: #ffffff73; font-size: 12px; height: 16px; overflow: elide; }
-        }
-    }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activate(false); } }
-    play-hover := TouchArea {
-        x: parent.width - 58px; y: parent.width - 58px;
-        width: 40px; height: 40px;
-        enabled: root.can-play;
-        mouse-cursor: pointer;
-        clicked => { root.activate(true); }
-    }
-    Rectangle {
-        x: play-hover.x; y: play-hover.y + (self.opacity > 0 ? 0px : 6px);
-        width: 40px; height: 40px; border-radius: 20px; background: #ffffff;
-        opacity: root.can-play && (hit.has-hover || play-hover.has-hover) ? 1 : 0;
-        animate opacity, y { duration: 200ms; }
-        Image { width: 16px; height: 16px; x: 13px; source: @image-url("icons/Play.svg"); colorize: #0b0b0f; }
-    }
-}
-
-component MenuItem inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected;
-    in property <bool> expanded: true;
-    in property <image> icon;
-    in property <color> tint;
-    callback activate();
-    height: 36px;
-    border-radius: 12px;
-    background: selected ? #ffffff1a : hit.has-hover ? #ffffff0d : transparent;
-    animate background { duration: 150ms; }
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { root.activate(); }
-    Image { x: root.expanded ? 10px : (parent.width - self.width) / 2; width: 17px; height: 17px; source: root.icon; colorize: root.tint; }
-    if root.expanded: Text {
-        x: 39px;
-        height: parent.height;
-        vertical-alignment: center;
-        text: root.label;
-        color: root.selected ? #ffffff : hit.has-hover ? #ffffffe6 : #ffffff8c;
-        font-size: 13px; font-weight: 500;
-    }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } }
-}
-
-component RangeBar inherits Rectangle {
-    in property <float> value;
-    in property <color> tint;
-    in property <bool> scrubbing;
-    in property <bool> enabled: true;
-    in property <string> label;
-    callback commit(float);
-    height: 16px;
-    private property <float> pointer-value: clamp(hit.mouse-x / max(1px, self.width), 0, 1);
-    private property <float> displayed: hit.pressed && scrubbing ? pointer-value : clamp(value, 0, 1);
-    accessible-role: slider;
-    accessible-label: label;
-    accessible-value: "\{round(displayed * 100)}%";
-    Rectangle {
-        x: 0; width: parent.width;
-        height: root.scrubbing && hit.has-hover ? 5px : 4px;
-        border-radius: 3px; background: root.scrubbing ? #ffffff26 : #ffffff24;
-        clip: true;
-        animate height { duration: 150ms; }
-        if root.scrubbing: Rectangle {
-            x: 0; y: 0; width: parent.width * root.displayed; height: parent.height;
-            border-radius: 3px; background: root.tint;
-        }
-    }
-    Rectangle {
-        x: root.scrubbing ? root.width * root.displayed - self.width / 2 : (root.width - self.width) * root.displayed;
-        width: 12px; height: 12px; border-radius: 6px; background: #ffffff;
-        opacity: root.enabled && (!root.scrubbing || hit.has-hover || hit.pressed) ? 1 : 0;
-        animate opacity { duration: 120ms; }
-    }
-    hit := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        moved => { if (self.pressed && !root.scrubbing) { root.commit(root.pointer-value); } }
-        pointer-event(event) => {
-            if (event.button == PointerEventButton.left
-                && (event.kind == PointerEventKind.up || (!root.scrubbing && event.kind == PointerEventKind.down))) {
-                root.commit(root.pointer-value);
-            }
-        }
-        scroll-event(event) => {
-            if (!root.scrubbing && event.delta-y != 0px) {
-                root.commit(clamp(root.value + (event.delta-y > 0px ? 0.04 : -0.04), 0, 1));
-                return accept;
-            }
-            return reject;
-        }
-    }
+global Formats {
+    out property <[string]> names: ["Original", "MP3 320", "MP3 192", "MP3 128"];
+    out property <[string]> playback: ["FLAC / sin transcodificar", "Alta calidad", "Equilibrado", "Ahorro de datos · universal"];
+    out property <[string]> offline: ["Sin pérdida · mayor espacio", "Alta calidad · recomendado", "Equilibrado · menos espacio", "Ahorro máximo · universal"];
 }
 
 export component PulseWindow inherits Window {
@@ -165,10 +19,52 @@ export component PulseWindow inherits Window {
     preferred-width: 1220px; preferred-height: 780px;
     min-width: 900px; min-height: 620px;
     background: #0b0b0f;
-    in property <string> ui-font;
-    default-font-family: ui-font;
     default-font-size: 14px;
     in property <bool> macos-overlay;
+    in property <string> navigation-section;
+    in property <bool> track-rows;
+    in property <bool> playlists-screen;
+    in property <bool> collection;
+    in property <bool> collection-playlist;
+    in property <image> collection-art;
+    in property <string> collection-description;
+    in property <int> favorite-count;
+    in property <[string]> genres;
+    in property <string> genre;
+    in property <[PlaylistOption]> playlist-options;
+    in property <string> download-size;
+    in-out property <bool> prefer-offline;
+    in property <bool> transcoding;
+    in-out property <int> streaming-quality;
+    in-out property <int> download-quality;
+    in property <string> relay-url;
+    in property <[RequestPreview]> activity-jobs;
+    in property <[RequestPreview]> local-jobs;
+    in property <string> activity-error;
+    in property <string> local-id;
+    in property <string> local-title;
+    in property <string> local-artist;
+    in property <float> local-progress: -1;
+    in-out property <bool> activity-open;
+    private property <int> activity-filter;
+    private property <bool> show-stack: request-enabled || local-jobs.length > 0;
+    private property <bool> create-playlist;
+    in-out property <bool> lyrics-open;
+    in property <bool> lyrics-loading;
+    in property <[Lyric]> lyrics-lines;
+    in property <string> plain-lyrics;
+    in property <string> lyrics-message;
+    in property <int> active-lyric: -1;
+    in property <image> large-artwork;
+    in property <string> now-id;
+    in property <float> duration-seconds;
+    in property <bool> can-seek;
+    in property <[QueueRow]> queue-rows;
+    in property <int> queue-index;
+    in-out property <bool> queue-open;
+    private property <bool> apply-quality-now: true;
+    changed lyrics-open => { if (self.lyrics-open) { root.request-lyrics(); } }
+    changed activity-open => { if (self.activity-open) { root.poll-requests(); } }
     in property <image> glow-mask;
     in property <bool> connected;
     in property <bool> busy;
@@ -183,6 +79,8 @@ export component PulseWindow inherits Window {
     in property <int> request-total;
     in property <string> request-count;
     in property <RequestPreview> request-preview;
+    in property <image> request-art;
+    in property <string> request-art-key;
     in property <bool> can-load-more;
     in property <bool> can-go-back;
     in property <bool> can-go-forward;
@@ -231,6 +129,24 @@ export component PulseWindow inherits Window {
     callback toggle-favorite();
     callback similar();
     callback download();
+    callback track-action(int, int, string);
+    callback filter-genre(string);
+    callback new-playlist(string);
+    callback add-to-playlist(int, int, string);
+    callback select-quality(int, bool, bool);
+    callback save-relay(string, string);
+    callback prefer-copy(bool);
+    callback request-lyrics();
+    callback seek-seconds(float);
+    callback poll-requests();
+    callback request-action(string, string);
+    callback play-queue-index(int);
+    function format-clock(value: float) -> string {
+        let seconds = floor(value);
+        let minutes = floor(seconds / 60);
+        let remainder = seconds - minutes * 60;
+        return "\{minutes}:" + (remainder < 10 ? "0" : "") + "\{remainder}";
+    }
 
     if !connected: Rectangle {
         if root.macos-overlay: TouchArea {
@@ -332,7 +248,7 @@ export component PulseWindow inherits Window {
                             }
                             MenuItem {
                                 label: item.name; icon: item.icon; tint: root.accent; expanded: root.sidebar-open;
-                                selected: root.screen-title == item.action;
+                                selected: root.navigation-section == item.action;
                                 activate => { root.browse(item.action); }
                             }
                         }
@@ -357,7 +273,7 @@ export component PulseWindow inherits Window {
                             }
                             MenuItem {
                                 label: "Ajustes"; icon: @image-url("icons/Settings.svg"); tint: #ffffff8c;
-                                expanded: root.sidebar-open; selected: root.screen-title == "Ajustes";
+                                expanded: root.sidebar-open; selected: root.navigation-section == "Ajustes";
                                 activate => { root.browse("Ajustes"); }
                             }
                         }
@@ -401,12 +317,161 @@ export component PulseWindow inherits Window {
                             text: root.busy ? "Cargando…" : root.status;
                             color: #fecaca; wrap: word-wrap;
                         }
-                        if !root.home: Text {
-                            text: root.screen-title; color: #ffffff; font-size: 30px;
-                            font-weight: 700; height: 48px; letter-spacing: -0.75px;
+                        if !root.home && !root.collection && root.screen-title != "Favoritos" && root.screen-title != "Descargas": Rectangle {
+                            height: root.playlists-screen ? 68px : 48px;
+                            Text {
+                                x: 0; y: 0;
+                                text: root.playlists-screen ? "Tu biblioteca" : root.screen-title;
+                                color: #ffffff; font-size: 30px; height: 36px;
+                                font-weight: 700; letter-spacing: -0.75px;
+                            }
+                            if root.playlists-screen && root.transcoding: IconButton {
+                                x: 182px; y: 4px; icon: @image-url("icons/plus.svg"); icon-size: 22px;
+                                label: "Crear playlist"; activate => { root.create-playlist = !root.create-playlist; }
+                            }
+                            if root.playlists-screen: IconButton {
+                                x: parent.width - 34px; y: 4px; icon: @image-url("icons/Settings.svg");
+                                label: "Ajustes"; activate => { root.browse("Ajustes"); }
+                            }
+                            if root.screen-title == "Solicitudes": Pill {
+                                x: parent.width - self.width; y: 5px;
+                                label: "Actividad"; icon: @image-url("icons/Download.svg");
+                                activate => { root.activity-open = true; }
+                            }
                         }
-                        if root.screen-title == "Ajustes" || root.screen-title == "Descargas": CheckBox {
-                            text: "Reproducir desde el servidor"; checked <=> root.stream-only;
+                        if root.playlists-screen && root.create-playlist && root.transcoding: HorizontalLayout {
+                            height: 38px; spacing: 8px;
+                            playlist-name := LineEdit {
+                                placeholder-text: "Nombre de la playlist"; horizontal-stretch: 1;
+                                accepted(value) => { if (value != "") { root.new-playlist(value); root.create-playlist = false; } }
+                            }
+                            Button { text: "Crear"; clicked => { if (playlist-name.text != "") { root.new-playlist(playlist-name.text); root.create-playlist = false; } } }
+                        }
+                        if root.playlists-screen && root.entries.length == 0: Text {
+                            height: 100px; vertical-alignment: center; horizontal-alignment: center;
+                            text: "Aún no hay playlists"; color: #ffffff73; font-size: 14px;
+                        }
+                        if root.screen-title == "Ajustes": VerticalLayout {
+                            alignment: start; spacing: 10px;
+                            CheckBox { text: "Reproducir original desde el servidor"; checked <=> root.stream-only; }
+                            Text { text: "Music Request"; color: #ffffff; font-weight: 600; }
+                            relay-input := LineEdit { text: root.relay-url; placeholder-text: "URL de Music Request"; }
+                            relay-key := LineEdit { placeholder-text: "Clave de API (opcional)"; input-type: password; }
+                            Button {
+                                text: "Guardar servicio";
+                                clicked => { root.save-relay(relay-input.text, relay-key.text); relay-key.text = ""; }
+                            }
+                        }
+                        if root.screen-title == "Solicitudes" && root.request-enabled: LineEdit {
+                            height: 36px; placeholder-text: "Buscar una canción para solicitar";
+                            accepted(value) => { if (value != "") { root.search(value); } }
+                        }
+                        if root.screen-title == "Favoritos": Rectangle {
+                            height: 86px;
+                            Text { x: 0; y: 0; height: 36px; text: "Favoritos"; color: #ffffff; font-size: 30px; font-weight: 700; letter-spacing: -0.75px; }
+                            Text { x: 0; y: 40px; text: root.favorite-count + " canciones marcadas con ❤️"; color: #ffffff73; font-size: 14px; }
+                            if root.favorite-count > 0: Pill {
+                                x: parent.width - self.width; y: 8px; height: 36px; selected: true;
+                                label: "Reproducir todo"; icon: @image-url("icons/Play.svg");
+                                activate => { root.open-row(root.view-id, -1, root.stream-only, false); }
+                            }
+                        }
+                        if root.screen-title == "Favoritos" && root.genres.length > 0: ScrollView {
+                            height: 42px; vertical-stretch: 0;
+                            vertical-scrollbar-policy: always-off; horizontal-scrollbar-policy: as-needed;
+                            viewport-width: max(self.visible-width, chips.preferred-width);
+                            chips := HorizontalLayout {
+                                y: 0; height: 26px; spacing: 8px; alignment: start;
+                                Pill { label: "Todos"; selected: root.genre == ""; activate => { root.filter-genre(""); } }
+                                for genre in root.genres: Pill {
+                                    label: genre; selected: root.genre == genre; activate => { root.filter-genre(genre); }
+                                }
+                            }
+                        }
+                        if root.screen-title == "Favoritos" && root.favorite-count == 0: Text {
+                            height: 100px; vertical-alignment: center; horizontal-alignment: center;
+                            text: "Aún no tienes canciones favoritas."; color: #ffffff73;
+                        }
+                        if root.collection: Rectangle {
+                            height: 224px;
+                            Cover {
+                                x: 0; y: 4px; width: 176px; height: 176px; radius: 16px;
+                                artwork: root.collection-art;
+                            }
+                            VerticalLayout {
+                                x: 200px; y: 4px; width: parent.width - 200px; height: 176px;
+                                spacing: 8px; alignment: end;
+                                Text {
+                                    text: root.collection-playlist ? "PLAYLIST" : "ÁLBUM";
+                                    color: #ffffff73; font-size: 11px; letter-spacing: 1px; font-weight: 600;
+                                }
+                                Text { text: root.screen-title; color: #ffffff; font-size: 36px; font-weight: 700; letter-spacing: -0.9px; overflow: elide; }
+                                Text { text: root.collection-description; color: #ffffff66; font-size: 12px; overflow: elide; }
+                                Rectangle { height: 0px; }
+                                if root.entries.length > 0: HorizontalLayout {
+                                    height: 40px; alignment: start;
+                                    Pill {
+                                        height: 40px; label: "Reproducir"; icon: @image-url("icons/Play.svg"); selected: true;
+                                        activate => { root.open-row(root.view-id, -1, root.stream-only, false); }
+                                    }
+                                }
+                            }
+                            Rectangle { x: 0; y: 205px; height: 1px; background: #ffffff0f; }
+                        }
+                        if root.screen-title == "Descargas": VerticalLayout {
+                            spacing: 12px; alignment: start;
+                            HorizontalLayout {
+                                height: 40px; alignment: start; spacing: 10px;
+                                Image { width: 24px; height: 24px; source: @image-url("icons/Download.svg"); colorize: #fb7185; }
+                                Text { text: "Descargas"; color: #ffffff; font-size: 24px; font-weight: 700; }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px; height: 76px;
+                                for stat in [
+                                    { value: "\{root.entries.length}", description: "Canciones descargadas" },
+                                    { value: root.download-size, description: "Espacio utilizado" },
+                                ]: Rectangle {
+                                    horizontal-stretch: 1; border-radius: 16px; background: #ffffff0d;
+                                    VerticalLayout {
+                                        padding: 16px; spacing: 2px;
+                                        Text { text: stat.value; color: #ffffff; font-size: 20px; font-weight: 600; }
+                                        Text { text: stat.description; color: #ffffff80; font-size: 12px; }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 2px; }
+                            Rectangle {
+                                height: 164px; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #ffffff08;
+                                VerticalLayout {
+                                    padding: 16px; spacing: 8px;
+                                    Text { text: "CALIDAD POR DEFECTO PARA DESCARGAS"; color: #ffffff80; font-size: 12px; font-weight: 600; letter-spacing: 0.6px; }
+                                    HorizontalLayout {
+                                        spacing: 8px; height: 58px;
+                                        for index in (root.transcoding ? 4 : 1): QualityOption {
+                                            label: index == 0 ? "Original (FLAC)" : Formats.names[index];
+                                            detail: Formats.offline[index]; bordered: true; accent: #f43f5e;
+                                            active: index == (root.transcoding ? root.download-quality : 0);
+                                            horizontal-stretch: 1;
+                                            activate => { if (root.transcoding) { root.select-quality(index, false, true); } }
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: #ffffff1a; }
+                                    CheckBox {
+                                        text: "Preferir copia descargada";
+                                        checked: root.prefer-offline;
+                                        toggled => { root.prefer-offline = self.checked; root.prefer-copy(self.checked); }
+                                    }
+                                }
+                            }
+                            if root.entries.length == 0: Rectangle {
+                                height: 152px; border-radius: 16px; border-width: 1px; border-color: #ffffff0f; background: #ffffff04;
+                                VerticalLayout {
+                                    alignment: center; spacing: 8px;
+                                    Image { width: 30px; height: 30px; source: @image-url("icons/hard-drive.svg"); colorize: #ffffff45; }
+                                    Text { text: "Aún no tienes canciones descargadas"; color: #ffffffb3; horizontal-alignment: center; font-weight: 500; }
+                                    Text { text: "Usa el menú de una canción para guardarla sin conexión."; color: #ffffff73; horizontal-alignment: center; font-size: 12px; }
+                                }
+                            }
                         }
                         if root.grid: ListView {
                             property <int> generation: root.view-id;
@@ -415,7 +480,7 @@ export component PulseWindow inherits Window {
                             for row in root.grid-rows: Rectangle {
                                 property <length> card-width: (self.width - (root.columns - 1) * 20px) / root.columns;
                                 property <length> heading-height: row.title == "" ? 0px : 44px;
-                                height: row.summary ? (root.has-song || root.request-enabled ? 260px : 100px)
+                                height: row.summary ? (root.has-song || root.show-stack ? 260px : 100px)
                                                     : card-width + 46px + 20px + heading-height;
                                 if row.summary: VerticalLayout {
                                     alignment: start;
@@ -425,62 +490,82 @@ export component PulseWindow inherits Window {
                                         text: "Tu música en alta fidelidad desde " + root.server-url;
                                         color: #ffffff73; font-size: 14px; height: 20px; overflow: elide;
                                     }
-                                    if root.has-song || root.request-enabled: Rectangle {
+                                    if root.has-song || root.show-stack: Rectangle {
                                         height: 36px;
                                     }
-                                    if root.has-song || root.request-enabled: HorizontalLayout {
+                                    if root.has-song || root.show-stack: HorizontalLayout {
                                         height: 132px; width: min(parent.width, 768px); alignment: start; spacing: 12px;
                                         if root.has-song: Rectangle {
                                             width: (parent.width - 12px) / 2; height: 132px;
                                             border-radius: 16px; border-width: 1px; border-color: #ffffff1a;
                                             background: resume-hit.has-hover ? #ffffff0d : transparent;
                                             animate background { duration: 150ms; }
-                                            HorizontalLayout {
-                                                padding: 11px; spacing: 12px;
-                                                Cover { width: 44px; height: 44px; radius: 8px; artwork: root.artwork; }
-                                                VerticalLayout {
-                                                    alignment: center; horizontal-stretch: 1;
-                                                    Text { text: "Continuar desde " + root.elapsed; color: #ffffff; font-size: 14px; font-weight: 700; overflow: elide; }
-                                                    Text { text: root.now-title + " · " + root.now-artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
-                                                }
-                                                Image { width: 16px; height: 16px; source: @image-url("icons/PlayOutline.svg"); colorize: #ffffff99; }
+                                            Cover {
+                                                x: 11px; y: (parent.height - self.height) / 2;
+                                                width: 52px; height: 52px; radius: 8px; artwork: root.artwork;
+                                            }
+                                            VerticalLayout {
+                                                x: 75px; width: max(1px, parent.width - 110px); height: parent.height;
+                                                alignment: center;
+                                                Text { text: "Continuar desde " + root.elapsed; color: #ffffff; font-size: 14px; font-weight: 700; overflow: elide; }
+                                                Text { text: root.now-title + " · " + root.now-artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
+                                            }
+                                            Image {
+                                                x: parent.width - 27px; width: 16px; height: 16px;
+                                                source: @image-url("icons/PlayOutline.svg"); colorize: #ffffff99;
                                             }
                                             resume-hit := TouchArea { mouse-cursor: pointer; clicked => { if (!root.playing) { root.toggle(); } } }
                                         }
-                                        if root.request-enabled: Rectangle {
+                                        if root.show-stack: Rectangle {
                                             width: (parent.width - 12px) / 2; height: 132px;
-                                            property <length> stack-height: root.request-total == 0 ? 44px : root.request-preview.progress > 0 ? 120px : 112px;
-                                            if root.request-total > 2: Rectangle { x: 14px; y: 12px; width: parent.width - 28px; height: parent.stack-height; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #1e1c24; }
-                                            if root.request-total > 1: Rectangle { x: 6px; y: 6px; width: parent.width - 12px; height: parent.stack-height; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #232129; }
-                                            Rectangle {
+                                            property <bool> local: root.local-title != "";
+                                            property <bool> has-item: root.request-total > 0 || root.local-jobs.length > 0;
+                                            property <RequestPreview> job: self.local ?
+                                                { title: root.local-title, artist: root.local-artist,
+                                                  status: root.local-progress >= 0 ? "Descargando · \{round(root.local-progress * 100)}%" : "Descargando",
+                                                  progress: root.local-progress, id: "", detail: "", active: true, failed: false }
+                                                : root.request-total > 0 ? root.request-preview : root.local-jobs[0];
+                                            property <length> stack-height: !self.has-item ? 44px : self.job.progress >= 0 ? 120px : 112px;
+                                            if root.request-total + root.local-jobs.length > 2: Rectangle { x: 14px; y: 12px; width: parent.width - 28px; height: parent.stack-height; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #1e1c24; }
+                                            if root.request-total + root.local-jobs.length > 1: Rectangle { x: 6px; y: 6px; width: parent.width - 12px; height: parent.stack-height; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #232129; }
+                                            stack-front := Rectangle {
                                                 x: 0; y: 0; height: parent.stack-height;
+                                                property <bool> has-item: parent.has-item;
+                                                property <RequestPreview> job: parent.job;
                                                 border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #211f27;
                                                 VerticalLayout {
                                                     padding: 12px; spacing: 6px; alignment: start;
                                                     HorizontalLayout {
                                                         height: 20px; spacing: 4px;
-                                                        Text { text: "Solicitudes"; color: #ffffff; font-weight: 600; font-size: 14px; horizontal-stretch: 1; }
-                                                        Text { text: root.request-count; color: #ffffff8c; font-size: 12px; }
+                                                        Text { text: root.local-title != "" || !root.request-enabled ? "Descargas" : "Solicitudes"; color: #ffffff; font-weight: 600; font-size: 14px; horizontal-stretch: 1; }
+                                                        Text { text: root.local-title != "" || !root.request-enabled ? "\{root.local-jobs.length} en cola" : root.request-count; color: #ffffff8c; font-size: 12px; }
                                                         Image { width: 14px; height: 14px; source: @image-url("icons/chevron-right.svg"); colorize: #ffffff8c; }
                                                     }
-                                                    if root.request-total > 0: HorizontalLayout {
+                                                    if stack-front.has-item: HorizontalLayout {
                                                         height: 36px; spacing: 10px;
-                                                        Rectangle { width: 36px; height: 36px; border-radius: 12px; background: #050507; }
+                                                        Rectangle {
+                                                            width: 36px; height: 36px; border-radius: 10px; background: #050507;
+                                                            Image { width: 16px; height: 16px; source: @image-url("icons/Download.svg"); colorize: #ffffff55; }
+                                                            if root.local-title == "" && root.request-art.width > 0: Image {
+                                                                x: 0; y: 0; width: parent.width; height: parent.height;
+                                                                source: root.request-art; image-fit: fill;
+                                                            }
+                                                        }
                                                         VerticalLayout {
                                                             alignment: center;
-                                                            Text { text: root.request-preview.title; color: #ffffff; font-weight: 600; font-size: 14px; overflow: elide; }
-                                                            Text { text: root.request-preview.artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
+                                                            Text { text: stack-front.job.title; color: #ffffff; font-weight: 600; font-size: 14px; overflow: elide; }
+                                                            Text { text: stack-front.job.artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
                                                         }
                                                     }
-                                                    if root.request-total > 0: Text {
-                                                        text: root.request-preview.status; color: root.request-preview.failed ? #fda4af : root.accent; font-size: 12px;
+                                                    if stack-front.has-item: Text {
+                                                        text: stack-front.job.status; color: stack-front.job.failed ? #fda4af : root.accent; font-size: 12px;
                                                     }
-                                                    if root.request-preview.progress > 0: Rectangle {
+                                                    if stack-front.has-item && stack-front.job.progress >= 0: Rectangle {
                                                         height: 6px; border-radius: 3px; background: #ffffff26;
-                                                        Rectangle { x: 0; width: parent.width * root.request-preview.progress; height: 6px; border-radius: 3px; background: root.accent; }
+                                                        Rectangle { x: 0; width: parent.width * stack-front.job.progress; height: 6px; border-radius: 3px; background: root.accent; }
                                                     }
                                                 }
-                                                TouchArea { mouse-cursor: pointer; clicked => { root.browse("Solicitudes"); } }
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.activity-open = true; } }
                                             }
                                         }
                                     }
@@ -500,7 +585,22 @@ export component PulseWindow inherits Window {
                                 }
                             }
                         }
-                        if !root.grid: ListView {
+                        if !root.grid && root.track-rows: ListView {
+                            property <int> generation: root.view-id;
+                            changed generation => { self.viewport-y = 0px; }
+                            vertical-stretch: 1;
+                            for row[position] in root.entries: TrackRow {
+                                entry: row; generation: root.view-id; index: position;
+                                current: root.now-id != "" && row.song-id == root.now-id; playing: root.playing;
+                                accent: root.accent; from-downloads: root.screen-title == "Descargas";
+                                playlist-writes: root.transcoding; playlists: root.playlist-options;
+                                request-cover => { root.load-cover(self.generation, self.index); }
+                                play => { root.open-row(self.generation, self.index, root.stream-only, true); }
+                                action(kind) => { root.track-action(self.generation, self.index, kind); }
+                                add-to-playlist(playlist) => { root.add-to-playlist(self.generation, self.index, playlist); }
+                            }
+                        }
+                        if !root.grid && !root.track-rows: ListView {
                             property <int> generation: root.view-id;
                             changed generation => { self.viewport-y = 0px; }
                             vertical-stretch: 1;
@@ -525,65 +625,129 @@ export component PulseWindow inherits Window {
                 }
             }
         }
-        Rectangle {
-            height: 80px; background: #111117;
+        dock := Rectangle {
+            height: 80px; background: #0d0d12;
+            property <length> left-width: max(220px, (self.width - 32px) * 0.30);
+            property <length> right-width: 240px;
+            property <length> controls-width: min(520px, self.width - 2 * (max(self.left-width, self.right-width) + 24px));
             Rectangle { y: 0; height: 1px; background: #ffffff0f; }
-            HorizontalLayout {
-                padding-left: 16px; padding-right: 16px; spacing: 16px;
-                HorizontalLayout {
-                    width: max(220px, (root.width - 32px) * 0.30); spacing: 12px;
-                    Cover { width: 48px; height: 48px; radius: 8px; artwork: root.artwork; }
-                    VerticalLayout {
-                        alignment: center; horizontal-stretch: 1;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: root.now-title; font-size: root.has-song ? 13px : 12px; font-weight: root.has-song ? 600 : 400; color: root.has-song ? #ffffff : #ffffff59; overflow: elide; horizontal-stretch: 1; }
-                            if root.quality-label != "": Rectangle {
-                                border-radius: 4px; border-width: 1px; border-color: #ffffff1f; background: #ffffff0f;
-                                HorizontalLayout {
-                                    padding-left: 6px; padding-right: 6px; padding-top: 1px; padding-bottom: 1px; spacing: 4px;
-                                    Text { text: root.quality-label; color: root.accent; font-size: 9.5px; font-weight: 600; letter-spacing: 0.24px; }
-                                    if root.quality-detail != "": Text { text: root.quality-detail; color: #ffffff8c; font-size: 9.5px; font-weight: 500; }
+            Cover { x: 16px; y: 16px; width: 48px; height: 48px; radius: 8px; artwork: root.artwork; }
+            Rectangle {
+                x: 76px; y: 0; height: parent.height; width: parent.left-width - 60px;
+                VerticalLayout {
+                    x: 0; width: parent.width - (root.has-song ? 40px : 0px); height: parent.height;
+                    alignment: center;
+                    HorizontalLayout {
+                        height: 20px; spacing: 8px;
+                        Text {
+                            text: root.now-title; font-size: root.has-song ? 13px : 12px;
+                            font-weight: root.has-song ? 600 : 400; color: root.has-song ? #ffffff : #ffffff59;
+                            overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
+                        }
+                        if root.quality-label != "": Rectangle {
+                            height: 18px; border-radius: 4px; border-width: 1px;
+                            border-color: quality-hit.has-hover ? #ffffff40 : #ffffff1f;
+                            background: quality-hit.has-hover ? #ffffff1f : #ffffff0f;
+                            HorizontalLayout {
+                                padding-left: 6px; padding-right: 6px; spacing: 4px;
+                                Text { text: root.quality-label; color: root.accent; font-size: 9.5px; font-weight: 600; letter-spacing: 0.24px; vertical-alignment: center; }
+                                if root.quality-detail != "": Text { text: root.quality-detail; color: #ffffff8c; font-size: 9.5px; font-weight: 500; vertical-alignment: center; }
+                            }
+                            quality-hit := TouchArea {
+                                mouse-cursor: pointer;
+                                accessible-role: button; accessible-label: "Calidad de audio";
+                                accessible-action-default => { quality-menu.show(); }
+                                clicked => { quality-menu.show(); }
+                            }
+                            quality-menu := PopupWindow {
+                                x: 0; y: root.transcoding ? -260px : -94px;
+                                width: 236px; height: root.transcoding ? 248px : 82px;
+                                close-policy: close-on-click-outside;
+                                Rectangle {
+                                    width: parent.width; height: parent.height;
+                                    border-radius: 12px; border-width: 1px; border-color: #ffffff1c; background: #16161f;
+                                    VerticalLayout {
+                                        padding: 8px; spacing: 4px; alignment: start;
+                                        Text { text: "CALIDAD DE AUDIO"; color: #ffffff73; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; height: 20px; }
+                                        for index in (root.transcoding ? 4 : 1): QualityOption {
+                                            height: 40px; label: Formats.names[index]; detail: Formats.playback[index]; accent: root.accent;
+                                            active: index == (root.transcoding ? root.streaming-quality : 0);
+                                            activate => { root.select-quality(index, root.apply-quality-now, false); quality-menu.close(); }
+                                        }
+                                        if root.transcoding: CheckBox {
+                                            text: "Aplicar ahora"; checked <=> root.apply-quality-now;
+                                        }
+                                        if root.transcoding: Text {
+                                            text: root.apply-quality-now ? "Recarga en el segundo actual" : "Desde la siguiente canción";
+                                            color: #ffffff66; font-size: 10px;
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Text { text: root.now-artist; color: #ffffff80; overflow: elide; font-size: 11.5px; }
                     }
-                    if root.has-song: IconButton {
-                        label: root.favorite ? "Quitar de favoritos" : "Favorito";
-                        icon: root.favorite ? @image-url("icons/HeartFilled.svg") : @image-url("icons/Heart.svg");
-                        tint: root.favorite ? #f472b6 : #ffffff59; activate => { root.toggle-favorite(); }
-                    }
+                    Text { text: root.now-artist; color: #ffffff80; overflow: elide; font-size: 11.5px; height: 16px; }
                 }
-                VerticalLayout {
-                    alignment: center; horizontal-stretch: 1; max-width: 520px; spacing: 6px;
-                    HorizontalLayout {
-                        alignment: center; spacing: 16px;
-                        IconButton { width: 15px; height: 36px; icon-size: 15px; label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg"); tint: root.shuffle ? root.accent : #ffffff66; activate => { root.toggle-shuffle(); } }
-                        IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Anterior"; enabled: root.has-song; icon: @image-url("icons/SkipBack.svg"); activate => { root.previous(); } }
-                        IconButton { prominent: true; enabled: root.has-song; label: root.playing ? "Pausar" : "Reproducir"; icon: root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg"); activate => { root.toggle(); } }
-                        IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Siguiente"; enabled: root.has-song; icon: @image-url("icons/SkipForward.svg"); activate => { root.next(); } }
-                        IconButton {
-                            width: 15px; height: 36px; icon-size: 15px; label: "Repetir";
-                            icon: root.repeat-mode == 2 ? @image-url("icons/Repeat1.svg") : @image-url("icons/Repeat.svg");
-                            tint: root.repeat-mode == 0 ? #ffffff66 : root.accent; activate => { root.cycle-repeat(); }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Text { width: 36px; horizontal-alignment: right; vertical-alignment: center; text: root.elapsed; color: #ffffff73; font-size: 10.5px; }
-                        RangeBar { horizontal-stretch: 1; label: "Progreso de reproducción"; enabled: root.has-song; value: root.progress; tint: root.accent; scrubbing: true; commit(value) => { root.seek(value); } }
-                        Text { width: 36px; vertical-alignment: center; text: root.duration; color: #ffffff73; font-size: 10.5px; }
-                    }
+                if root.has-song: IconButton {
+                    x: parent.width - 28px; y: 26px;
+                    label: root.favorite ? "Quitar de favoritos" : "Favorito";
+                    icon: root.favorite ? @image-url("icons/HeartFilled.svg") : @image-url("icons/Heart.svg");
+                    tint: root.favorite ? #f472b6 : #ffffff59; activate => { root.toggle-favorite(); }
                 }
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2; y: 0px;
+                width: parent.controls-width; height: parent.height;
                 HorizontalLayout {
-                    width: max(180px, (root.width - 32px) * 0.26); alignment: end; spacing: 8px;
+                    x: 0; y: 12px; height: 36px; alignment: center; spacing: 16px;
+                    IconButton { width: 15px; height: 36px; icon-size: 15px; label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg"); tint: root.shuffle ? root.accent : #ffffff66; activate => { root.toggle-shuffle(); } }
+                    IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Anterior"; enabled: root.has-song; icon: @image-url("icons/SkipBack.svg"); activate => { root.previous(); } }
+                    IconButton { prominent: true; enabled: root.has-song; label: root.playing ? "Pausar" : "Reproducir"; icon: root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg"); activate => { root.toggle(); } }
+                    IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Siguiente"; enabled: root.has-song; icon: @image-url("icons/SkipForward.svg"); activate => { root.next(); } }
+                    IconButton {
+                        width: 15px; height: 36px; icon-size: 15px; label: "Repetir";
+                        icon: root.repeat-mode == 2 ? @image-url("icons/Repeat1.svg") : @image-url("icons/Repeat.svg");
+                        tint: root.repeat-mode == 0 ? #ffffff66 : root.accent; activate => { root.cycle-repeat(); }
+                    }
+                }
+                Rectangle {
+                    x: 0; y: 55px; height: 16px;
+                    Text {
+                        x: 0; width: 36px; height: parent.height;
+                        horizontal-alignment: right; vertical-alignment: center;
+                        text: seek-bar.dragging ? root.format-clock(root.duration-seconds * seek-bar.shown) : root.elapsed;
+                        color: #ffffff73; font-size: 10.5px;
+                    }
+                    seek-bar := RangeBar {
+                        x: 46px; width: parent.width - 92px;
+                        label: "Progreso de reproducción"; enabled: root.can-seek;
+                        value: root.progress; tint: root.accent; scrubbing: true; commit(value) => { root.seek(value); }
+                    }
+                    Text {
+                        x: parent.width - 36px; width: 36px; height: parent.height;
+                        vertical-alignment: center; text: root.duration; color: #ffffff73; font-size: 10.5px;
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - self.width - 16px; y: 26px; width: parent.right-width; height: 28px;
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    IconButton {
+                        label: "Letras"; enabled: root.has-song; tint: root.lyrics-open ? root.accent : #ffffff73;
+                        icon: @image-url("icons/Mic2.svg");
+                        activate => { root.lyrics-open = !root.lyrics-open; root.queue-open = false; }
+                    }
+                    IconButton {
+                        label: "Cola de reproducción"; tint: root.queue-open ? root.accent : #ffffff73;
+                        icon: @image-url("icons/ListMusic.svg"); activate => { root.queue-open = !root.queue-open; }
+                    }
                     IconButton { label: "Similares"; enabled: root.has-song; tint: #ffffff73; icon: @image-url("icons/AudioLines.svg"); activate => { root.similar(); } }
                     IconButton { label: "Descargar"; enabled: root.has-song; tint: #ffffff73; icon: @image-url("icons/Download.svg"); activate => { root.download(); } }
-                    HorizontalLayout {
-                        padding-left: 4px; spacing: 6px;
+                    Rectangle {
+                        width: 106px; height: 28px;
                         IconButton {
-                            width: 16px; label: root.volume > 0.001 ? "Silenciar" : "Restaurar volumen";
+                            x: 0; y: 6px; width: 16px; label: root.volume > 0.001 ? "Silenciar" : "Restaurar volumen";
                             icon: root.volume > 0.001 ? @image-url("icons/Volume2.svg") : @image-url("icons/volume-x.svg");
                             tint: #ffffff80;
                             activate => {
@@ -591,7 +755,201 @@ export component PulseWindow inherits Window {
                                 else { root.adjust-volume(root.unmuted-volume); }
                             }
                         }
-                        RangeBar { width: 80px; value: root.volume; label: "Volumen"; commit(value) => { root.adjust-volume(value); } }
+                        RangeBar {
+                            x: 22px; y: 0; height: 28px; width: 80px;
+                            value: root.volume; label: "Volumen"; commit(value) => { root.adjust-volume(value); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.connected && root.lyrics-open: Rectangle {
+        x: 0; y: root.macos-overlay ? 38px : 0px;
+        width: root.width; height: root.height - self.y - 80px;
+        background: #0b0b0f;
+        Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.glow-mask; colorize: root.accent; image-fit: fill; }
+        TouchArea { }
+        IconButton {
+            x: parent.width - 48px; y: 14px; label: "Cerrar letras";
+            icon: @image-url("icons/x.svg"); activate => { root.lyrics-open = false; }
+        }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.lyrics-open = false; return accept; } return reject; }
+        }
+        Rectangle {
+            x: 40px; y: 52px; width: min(340px, (parent.width - 120px) * 0.4); height: parent.height - 80px;
+            property <length> poster-size: min(self.width, self.height - 72px);
+            Cover {
+                x: 0; y: (parent.height - self.height - 72px) / 2;
+                width: parent.poster-size; height: self.width; radius: 16px; artwork: root.large-artwork;
+            }
+            VerticalLayout {
+                x: 0; y: (parent.height + parent.poster-size - 72px) / 2 + 12px;
+                width: parent.width; height: 60px; alignment: start;
+                Text { text: root.now-title; color: #ffffff; font-size: 18px; font-weight: 600; overflow: elide; }
+                Text { text: root.now-artist; color: #ffffff8c; font-size: 14px; overflow: elide; }
+            }
+        }
+        Rectangle {
+            x: 88px + min(340px, (parent.width - 120px) * 0.4); y: 52px;
+            width: parent.width - self.x - 40px; height: parent.height - 80px;
+            property <bool> following: true;
+            property <int> active-line: root.active-lyric;
+            changed active-line => {
+                if (self.active-line < 0) {
+                    lyrics-scroll.viewport-y = 0px;
+                    self.following = true;
+                }
+            }
+            lyrics-scroll := ScrollView {
+                width: parent.width; height: parent.height;
+                viewport-height: max(self.visible-height, lines-layout.preferred-height);
+                horizontal-scrollbar-policy: always-off;
+                scrolled => { parent.following = false; }
+                lines-layout := VerticalLayout {
+                    y: 0; width: lyrics-scroll.visible-width; height: self.preferred-height;
+                    alignment: start; spacing: 10px;
+                    if root.lyrics-lines.length > 0: Rectangle { height: lyrics-scroll.visible-height / 2 - 30px; }
+                    for line[index] in root.lyrics-lines: Rectangle {
+                        property <bool> selected: root.active-lyric == index;
+                        init => { if (self.selected) { follow-state.center(self.y + self.height / 2); } }
+                        changed selected => {
+                            if (self.selected) {
+                                follow-state.center(self.y + self.height / 2);
+                            }
+                        }
+                        min-height: lyric-text.preferred-height + 12px;
+                        lyric-text := Text {
+                            y: 6px; width: parent.width; wrap: word-wrap;
+                            text: line.text; color: parent.selected ? #ffffff : line-hit.has-hover ? #ffffffa6 : #ffffff55;
+                            font-size: 24px; font-weight: 600;
+                            animate color { duration: 160ms; }
+                        }
+                        line-hit := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { follow-state.following = true; root.seek-seconds(line.time); }
+                            scroll-event(event) => { follow-state.following = false; return reject; }
+                        }
+                    }
+                    if root.lyrics-lines.length > 0: Rectangle { height: lyrics-scroll.visible-height / 2 - 30px; }
+                    if root.plain-lyrics != "": Text { text: root.plain-lyrics; wrap: word-wrap; color: #ffffffbf; font-size: 20px; font-weight: 500; }
+                    if root.lyrics-lines.length == 0 && root.plain-lyrics == "": Text {
+                        text: root.lyrics-loading ? "Cargando letras…" : root.lyrics-message;
+                        color: #ffffff99; font-size: 15px; wrap: word-wrap;
+                    }
+                }
+            }
+            if !follow-state.following && root.lyrics-lines.length > 0: Pill {
+                x: (parent.width - self.width) / 2; y: parent.height - 32px;
+                label: "Volver a la letra actual"; selected: true;
+                activate => {
+                    follow-state.following = true;
+                    follow-state.center(follow-state.line-center);
+                }
+            }
+            follow-state := Rectangle {
+                width: 0; height: 0;
+                in-out property <bool> following <=> parent.following;
+                property <length> line-center;
+                function center(position: length) {
+                    self.line-center = position;
+                    if (self.following) {
+                        lyrics-scroll.viewport-y = clamp(lyrics-scroll.visible-height / 2 - position,
+                            min(0px, lyrics-scroll.visible-height - lyrics-scroll.viewport-height), 0px);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.connected && root.queue-open: Rectangle {
+        x: root.width - self.width; y: root.macos-overlay ? 38px : 0px;
+        width: 310px; height: root.height - self.y - 80px;
+        border-width: 1px; border-color: #ffffff1a; background: #14141b;
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px; spacing: 8px;
+            HorizontalLayout {
+                height: 32px;
+                Text { text: "Cola de reproducción"; color: #ffffff; font-size: 16px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                IconButton { icon: @image-url("icons/x.svg"); label: "Cerrar cola"; activate => { root.queue-open = false; } }
+            }
+            ListView {
+                for row[index] in root.queue-rows: Rectangle {
+                    height: 46px; border-radius: 8px; background: queue-hit.has-hover || index == root.queue-index ? #ffffff12 : transparent;
+                    VerticalLayout {
+                        padding-left: 8px; padding-right: 8px; alignment: center;
+                        Text { text: row.title; color: index == root.queue-index ? root.accent : #ffffff; font-size: 13px; overflow: elide; }
+                        Text { text: row.artist; color: #ffffff80; font-size: 12px; overflow: elide; }
+                    }
+                    queue-hit := TouchArea { mouse-cursor: pointer; clicked => { root.play-queue-index(index); } }
+                }
+            }
+        }
+    }
+
+    if root.connected && root.activity-open: Rectangle {
+        x: 0; y: root.macos-overlay ? 38px : 0px;
+        width: root.width; height: root.height - self.y;
+        background: #00000099;
+        TouchArea { clicked => { root.activity-open = false; } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.activity-open = false; return accept; } return reject; }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 448px; height: min(parent.height - 48px, 540px); border-radius: 16px;
+            border-width: 1px; border-color: #ffffff1a; background: #19181e;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    height: 32px;
+                    Text {
+                        text: root.request-enabled ? "Solicitudes y descargas" : "Descargas";
+                        color: #ffffff; font-size: 18px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center;
+                    }
+                    IconButton { icon: @image-url("icons/x.svg"); label: "Cerrar actividad"; activate => { root.activity-open = false; } }
+                }
+                HorizontalLayout {
+                    height: 30px; spacing: 8px; alignment: start;
+                    for label[index] in ["Todas", "Activas", "Historial"]: Pill {
+                        label: label; selected: root.activity-filter == index;
+                        activate => { root.activity-filter = index; }
+                    }
+                }
+                if root.activity-error != "": Text {
+                    text: root.activity-error; color: #fda4af; font-size: 12px; wrap: word-wrap;
+                }
+                activity-scroll := ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    viewport-height: max(self.visible-height, activity-list.preferred-height);
+                    activity-list := VerticalLayout {
+                        y: 0; width: activity-scroll.visible-width; height: self.preferred-height;
+                        spacing: 6px; alignment: start;
+                    if root.activity-filter != 2 && root.local-title != "": ActivityCard {
+                        job: { title: root.local-title, artist: root.local-artist,
+                            status: root.local-progress < 0 ? "Descargando" : "Descargando · \{round(root.local-progress * 100)}%",
+                            id: "", detail: "", active: true, failed: false, progress: root.local-progress };
+                        accent: root.accent; expandable: false;
+                    }
+                    for item in root.local-jobs: VerticalLayout {
+                        if root.activity-filter != 2 && item.id != root.local-id: ActivityCard {
+                            job: item; accent: root.accent; expandable: false;
+                        }
+                    }
+                    for item in root.activity-jobs: VerticalLayout {
+                        if root.activity-filter == 0 || (item.active ? root.activity-filter == 1 : root.activity-filter == 2): ActivityCard {
+                            job: item; accent: root.accent;
+                            action(id, action) => { root.request-action(id, action); }
+                        }
+                    }
+                    if root.activity-jobs.length == 0 && root.local-jobs.length == 0: Text {
+                        height: 40px; text: "Sin actividad"; color: #ffffff73; font-size: 13px; vertical-alignment: center;
+                    }
                     }
                 }
             }
