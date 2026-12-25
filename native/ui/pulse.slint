@@ -2,7 +2,7 @@ import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-Medium.ttf";
 import "fonts/Inter-SemiBold.ttf";
 import "fonts/Inter-Bold.ttf";
-import { Button, CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { SettingsPage } from "settings.slint";
 import { ConnectPanel } from "connect.slint";
 import { IconButton, Cover, AlbumCard, MenuItem, RangeBar, Pill, QualityOption, TrackRow, ActivityCard,
@@ -179,6 +179,41 @@ export component PulseWindow inherits Window {
         return "\{minutes}:" + (remainder < 10 ? "0" : "") + "\{remainder}";
     }
 
+    in-out property <bool> spotlight-open;
+    in-out property <string> spotlight-query;
+    in-out property <[QueueRow]> spotlight-rows;
+    in-out property <string> spotlight-message;
+    in property <string> track-filter;
+    in property <int> track-sort;
+    callback spotlight-search(string);
+    callback spotlight-play(string, int, bool);
+    callback filter-tracks(string, int);
+
+    function close-connection() {
+        if (!root.busy) {
+            root.connection-open = false;
+            root.cancel-plex();
+        }
+    }
+
+    shortcuts := FocusScope {
+        width: root.width; height: root.height;
+        init => { self.focus(); }
+        capture-key-pressed(event) => {
+            if (root.connected && !root.connection-open && (event.modifiers.control || event.modifiers.meta) && (event.text == "k" || event.text == "K")) {
+                root.spotlight-open = !root.spotlight-open;
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (root.connected && !root.connection-open && !root.spotlight-open && !root.activity-open
+                && event.text == " " && !event.repeat && !event.modifiers.control && !event.modifiers.meta) {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
     if !connected: Rectangle {
         if root.macos-overlay: TouchArea {
             y: 0; height: 44px;
@@ -221,27 +256,23 @@ export component PulseWindow inherits Window {
                         padding-left: 12px; padding-right: 12px; padding-bottom: 12px;
                         Rectangle {
                             height: 38px; border-radius: 12px; border-width: 1px; border-color: #ffffff12;
-                            background: find.has-focus || search-hit.has-hover ? #ffffff14 : #ffffff0a;
+                            background: search-hit.has-hover ? #ffffff14 : #ffffff0a;
                             animate background { duration: 150ms; }
                             search-hit := TouchArea {
-                                mouse-cursor: text;
-                                clicked => { root.sidebar-open = true; find.focus(); }
+                                mouse-cursor: pointer; clicked => { root.spotlight-open = true; }
                             }
                             Image {
                                 x: root.sidebar-open ? 12px : (parent.width - self.width) / 2;
                                 width: 14px; height: 14px; source: @image-url("icons/Search.svg"); colorize: #ffffff80;
                             }
-                            Text {
-                                visible: root.sidebar-open && find.text == "";
-                                x: 36px; width: parent.width - 48px; height: parent.height;
+                            if root.sidebar-open: Text {
+                                x: 36px; width: parent.width - 80px; height: parent.height;
                                 vertical-alignment: center; text: "Buscar"; color: #ffffff80; font-size: 12px;
                             }
-                            find := TextInput {
-                                visible: root.sidebar-open;
-                                x: 36px; width: max(1px, parent.width - 48px); height: parent.height;
-                                vertical-alignment: center; font-size: 12px; color: #ffffff;
-                                selection-background-color: root.theme-accent;
-                                accepted => { root.search(self.text); }
+                            if root.sidebar-open: Text {
+                                x: parent.width - 48px; width: 38px; height: parent.height;
+                                vertical-alignment: center; horizontal-alignment: right;
+                                text: root.macos-overlay ? "⌘ K" : "Ctrl K"; color: #ffffff66; font-size: 10px;
                             }
                         }
                     }
@@ -253,6 +284,7 @@ export component PulseWindow inherits Window {
                         }
                         for item in [
                             { name: "Inicio", action: "Inicio", heading: "", icon: @image-url("icons/Home.svg") },
+                            { name: "Pistas", action: "Pistas", heading: "", icon: @image-url("icons/ListMusic.svg") },
                             { name: "Álbumes", action: "Álbumes", heading: "Biblioteca", icon: @image-url("icons/Disc3.svg") },
                             { name: "Artistas", action: "Artistas", heading: "", icon: @image-url("icons/Mic2.svg") },
                             { name: "Favoritos", action: "Favoritos", heading: "", icon: @image-url("icons/Heart.svg") },
@@ -299,6 +331,7 @@ export component PulseWindow inherits Window {
                 }
             }
             Rectangle {
+                width: max(1px, parent.width - (root.sidebar-open ? 224px : 78px));
                 horizontal-stretch: 1; clip: true;
                 Image {
                     x: 0; y: 0; width: parent.width; height: 340px;
@@ -386,6 +419,26 @@ export component PulseWindow inherits Window {
                                 else { root.settings-action(name); }
                             }
                         }
+                        if root.screen-title == "Solicitudes" && !root.request-enabled: VerticalLayout {
+                            alignment: start; spacing: 10px;
+                            Text { text: "Conecta Music Request para pedir canciones."; color: #ffffff9c; font-size: 14px; }
+                            HorizontalLayout {
+                                alignment: start;
+                                Pill { height: 36px; label: "Configurar Music Request"; selected: true; activate => { root.browse("Ajustes"); } }
+                            }
+                        }
+                        if root.screen-title == "Pistas": HorizontalLayout {
+                            height: 42px; spacing: 10px;
+                            tracks-query := LineEdit {
+                                height: 34px; placeholder-text: "Filtrar por título"; text: root.track-filter;
+                                accepted => { root.filter-tracks(self.text, tracks-sort.current-index); }
+                            }
+                            tracks-sort := ComboBox {
+                                width: 145px; height: 34px; model: ["Título A–Z", "Título Z–A", "Artista"]; current-index: root.track-sort;
+                                selected => { root.filter-tracks(tracks-query.text, self.current-index); }
+                            }
+                            Pill { height: 34px; label: "Filtrar"; activate => { root.filter-tracks(tracks-query.text, tracks-sort.current-index); } }
+                        }
                         if root.screen-title == "Solicitudes" && root.request-enabled: LineEdit {
                             height: 36px; placeholder-text: "Buscar una canción para solicitar";
                             accepted(value) => { if (value != "") { root.search(value); } }
@@ -395,7 +448,7 @@ export component PulseWindow inherits Window {
                             Text { x: 0; y: 0; height: 36px; text: "Favoritos"; color: #ffffff; font-size: 30px; font-weight: 700; letter-spacing: -0.75px; }
                             Text { x: 0; y: 40px; text: root.favorite-count + " canciones marcadas con ❤️"; color: #ffffff73; font-size: 14px; }
                             if root.favorite-count > 0: Pill {
-                                x: parent.width - self.width; y: 8px; height: 36px; selected: true;
+                                width: 164px; x: parent.width - self.width; y: 8px; height: 36px; selected: true;
                                 label: "Reproducir todo"; icon: @image-url("icons/Play.svg");
                                 activate => { root.open-row(root.view-id, -1, root.stream-only, false); }
                             }
@@ -443,7 +496,7 @@ export component PulseWindow inherits Window {
                             Rectangle { x: 0; y: 205px; height: 1px; background: #ffffff0f; }
                         }
                         if root.screen-title == "Descargas": VerticalLayout {
-                            spacing: 12px; alignment: start;
+                            horizontal-stretch: 1; spacing: 12px; alignment: start;
                             HorizontalLayout {
                                 height: 40px; alignment: start; spacing: 10px;
                                 Image { width: 24px; height: 24px; source: @image-url("icons/Download.svg"); colorize: root.theme-accent; }
@@ -472,7 +525,7 @@ export component PulseWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px; height: 58px;
                                         for index in (root.transcoding ? 4 : 1): QualityOption {
-                                            label: index == 0 ? "Original (FLAC)" : Formats.names[index];
+                                            label: index == 0 ? "Original" : Formats.names[index];
                                             detail: Formats.offline[index]; bordered: true; accent: root.theme-accent;
                                             active: index == (root.transcoding ? root.download-quality : 0);
                                             horizontal-stretch: 1;
@@ -491,7 +544,10 @@ export component PulseWindow inherits Window {
                                 height: 152px; border-radius: 16px; border-width: 1px; border-color: #ffffff0f; background: #ffffff04;
                                 VerticalLayout {
                                     alignment: center; spacing: 8px;
-                                    Image { width: 30px; height: 30px; source: @image-url("icons/hard-drive.svg"); colorize: #ffffff45; }
+                                    Rectangle {
+                                        height: 30px;
+                                        Image { width: 30px; height: 30px; source: @image-url("icons/hard-drive.svg"); colorize: #ffffff45; }
+                                    }
                                     Text { text: "Aún no tienes canciones descargadas"; color: #ffffffb3; horizontal-alignment: center; font-weight: 500; }
                                     Text { text: "Usa el menú de una canción para guardarla sin conexión."; color: #ffffff73; horizontal-alignment: center; font-size: 12px; }
                                 }
@@ -639,7 +695,7 @@ export component PulseWindow inherits Window {
                                 add-to-playlist(playlist) => { root.add-to-playlist(self.generation, self.index, playlist); }
                             }
                         }
-                        if !root.grid && !root.track-rows && root.screen-title != "Ajustes": ListView {
+                        if !root.grid && !root.track-rows && root.screen-title != "Ajustes" && (root.screen-title != "Solicitudes" || root.request-enabled): ListView {
                             property <int> generation: root.view-id;
                             changed generation => { self.viewport-y = 0px; }
                             vertical-stretch: 1;
@@ -808,13 +864,6 @@ export component PulseWindow inherits Window {
             }
         }
     }
-    function close-connection() {
-        if (!root.busy) {
-            root.connection-open = false;
-            root.cancel-plex();
-        }
-    }
-
     if root.connected && root.connection-open: Rectangle {
         x: 0; y: root.macos-overlay ? 38px : 0px;
         width: root.width; height: root.height - self.y;
@@ -1066,4 +1115,59 @@ export component PulseWindow inherits Window {
             }
         }
     }
+    if root.connected && root.spotlight-open: Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height; background: #000000a6;
+        TouchArea { clicked => { root.spotlight-open = false; shortcuts.focus(); } }
+        palette := Rectangle {
+            x: (parent.width - self.width) / 2; y: min(112px, parent.height / 6);
+            width: min(560px, parent.width - 48px); height: min(420px, parent.height - self.y - 36px);
+            border-radius: 16px; border-width: 1px; border-color: #ffffff25; background: #191921;
+            TouchArea {}
+            property <int> selected-row: 0;
+            search-delay := Timer {
+                interval: 220ms; running: false;
+                triggered => { self.stop(); root.spotlight-search(root.spotlight-query); }
+            }
+            FocusScope {
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) { root.spotlight-open = false; shortcuts.focus(); return accept; }
+                    if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                        palette.selected-row = clamp(palette.selected-row + (event.text == Key.DownArrow ? 1 : -1), 0, max(0, root.spotlight-rows.length - 1));
+                        results.viewport-y = clamp(-palette.selected-row * 42px + 3 * 42px, min(0px, results.visible-height - results.viewport-height), 0px);
+                        return accept;
+                    }
+                    return reject;
+                }
+                VerticalLayout {
+                    padding: 14px; spacing: 8px;
+                    LineEdit {
+                        height: 38px; placeholder-text: "Busca canciones"; text <=> root.spotlight-query;
+                        init => { root.spotlight-query = ""; root.spotlight-message = ""; self.focus(); }
+                        edited => {
+                            palette.selected-row = 0;
+                            root.spotlight-message = self.text == "" ? "" : "Buscando…";
+                            root.spotlight-rows = [];
+                            search-delay.restart();
+                        }
+                        accepted => { if (root.spotlight-rows.length > 0) { root.spotlight-play(root.spotlight-query, palette.selected-row, root.stream-only); } }
+                    }
+                    if root.spotlight-message != "": Text { text: root.spotlight-message; color: #ffffffa6; font-size: 12px; }
+                    results := ListView {
+                        for row[index] in root.spotlight-rows: Rectangle {
+                            height: 42px; border-radius: 8px;
+                            background: pick.has-hover || palette.selected-row == index ? #ffffff14 : transparent;
+                            VerticalLayout {
+                                padding-left: 8px; alignment: center;
+                                Text { text: row.title; color: #f4f4f6; overflow: elide; font-size: 13px; }
+                                Text { text: row.artist; color: #ffffff80; overflow: elide; font-size: 11px; }
+                            }
+                            pick := TouchArea { mouse-cursor: pointer; clicked => { root.spotlight-play(root.spotlight-query, index, root.stream-only); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+
 }

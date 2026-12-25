@@ -322,6 +322,14 @@ impl SubsonicClient {
         Ok(())
     }
 
+    pub async fn track_page(&self, offset: usize, query: &str) -> Result<Vec<Song>, String> {
+        let root = self.get_json("search3.view", &[
+            ("query", query), ("songCount", "60"), ("songOffset", &offset.to_string()),
+            ("albumCount", "0"), ("artistCount", "0"),
+        ]).await?;
+        Ok(root["searchResult3"]["song"].as_array().into_iter().flatten().filter_map(parse_song).collect())
+    }
+
     pub async fn search(&self, query: &str) -> Result<SearchResults, String> {
         let q = query.trim();
         if q.is_empty() {

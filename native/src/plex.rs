@@ -55,7 +55,10 @@ impl Plex {
             .http
             .get(format!("{}{path}", self.url))
             .header("X-Plex-Token", self.token.clone())
-            .header("X-Plex-Product", "Pulse")
+            .header("X-Plex-Product", "Pulse Native")
+            .header("X-Plex-Platform", "Desktop")
+            .header("X-Plex-Device-Name", "Pulse Native")
+            .header("X-Plex-Provides", "player")
             .header("X-Plex-Client-Identifier", &self.account)
             .header("Accept", "application/json"))
     }
@@ -90,7 +93,12 @@ impl Plex {
         self.album_page(0, count, "&sort=addedAt:desc").await
     }
 
-    async fn album_page(&self, offset: usize, count: usize, sort: &str) -> Result<Vec<Album>, String> {
+    async fn album_page(
+        &self,
+        offset: usize,
+        count: usize,
+        sort: &str,
+    ) -> Result<Vec<Album>, String> {
         let path = format!("/library/sections/{}/all?type=9{sort}", self.section);
         let response: Value = Self::send(self.request(&path)?.query(&[
             ("X-Plex-Container-Start", offset),
@@ -189,6 +197,94 @@ impl Plex {
             .collect())
     }
 
+    pub async fn track_page(
+        &self,
+        offset: usize,
+        sort: &str,
+        query: &str,
+    ) -> Result<Vec<Song>, String> {
+        let path = format!("/library/sections/{}/all?type=10", self.section);
+        let json = Self::send(self.request(&path)?.query(&[
+            ("sort", sort),
+            ("title", query),
+            ("X-Plex-Container-Start", &offset.to_string()),
+            ("X-Plex-Container-Size", "60"),
+        ]))
+        .await?
+        .json()
+        .await
+        .map_err(|_| "Respuesta de pistas de Plex inválida")?;
+        Ok(items(&json, "Metadata").iter().filter_map(song).collect())
+    }
+
+    pub async fn timeline(
+        &self,
+        id: &str,
+        state: &str,
+        position: f64,
+        duration: f64,
+    ) -> Result<(), String> {
+        let id = numeric_id(id)?;
+        let path = format!("/library/metadata/{id}");
+        Self::send(
+            self.request("/:/timeline")?
+                .header("X-Plex-Session-Identifier", &self.account)
+                .timeout(Duration::from_secs(4))
+                .query(&[
+                    ("ratingKey", id),
+                    ("key", &path),
+                    ("state", state),
+                    ("time", &((position * 1000.0) as u64).to_string()),
+                    ("duration", &((duration * 1000.0) as u64).to_string()),
+                ]),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn lyrics(&self, id: &str) -> Result<Option<crate::models::LyricsPayload>, String> {
+        let data = self
+            .json(&format!(
+                "/library/metadata/{}?includeLyrics=1",
+                numeric_id(id)?
+            ))
+            .await?;
+        let Some(stream) = items(&data, "Metadata")
+            .iter()
+            .flat_map(|track| track["Media"].as_array().into_iter().flatten())
+            .flat_map(|media| media["Part"].as_array().into_iter().flatten())
+            .flat_map(|part| part["Stream"].as_array().into_iter().flatten())
+            .filter(|stream| stream["streamType"].as_u64() == Some(4))
+            .filter_map(|stream| stream["key"].as_str())
+            .find(|key| key.starts_with("/library/streams/"))
+        else {
+            return Ok(None);
+        };
+        let mut response = Self::send(self.request(stream)?).await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Letras incompletas en Plex")?
+        {
+            if bytes.len() + chunk.len() > 512 * 1024 {
+                return Err("El archivo de letras es demasiado grande".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| "Las letras de Plex no están en UTF-8")?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let lines = crate::subsonic::parse_lrc(&text);
+        Ok(Some(crate::models::LyricsPayload {
+            source: "plex".into(),
+            synced: !lines.is_empty(),
+            plain: lines.is_empty().then_some(text),
+            lines,
+        }))
+    }
+
     pub async fn playlists(&self) -> Result<Vec<crate::models::Playlist>, String> {
         let response = self.json("/playlists?playlistType=audio").await?;
         Ok(items(&response, "Metadata")
@@ -257,6 +353,9 @@ impl Plex {
 }
 
 impl PlaybackProvider for Plex {
+    fn progressive_audio(&self) -> bool {
+        false
+    }
     fn account(&self) -> &str {
         &self.account
     }
@@ -279,7 +378,11 @@ impl PlaybackProvider for Plex {
                 .as_str()
                 .filter(|key| key.starts_with("/library/parts/"))
                 .ok_or("Plex no ofreció un archivo original")?;
-            Self::send(self.request(key)?).await
+            let audio = Self::send(self.request(key)?).await?;
+            if audio.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err("Plex devolvió solo una parte de la pista".into());
+            }
+            Ok(audio)
         })
     }
     fn scrobble<'a>(&'a self, id: &'a str, submission: bool) -> ProviderResult<'a, ()> {

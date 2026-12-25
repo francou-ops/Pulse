@@ -43,8 +43,8 @@ slint::include_modules!();
 const PAGE: usize = 24;
 const GRID_COVER: u32 = 420;
 const TRACK_COVER: u32 = 96;
-const GRID_COVERS_IN_MEMORY: usize = 24;
-const TRACK_COVERS_IN_MEMORY: usize = 64;
+const GRID_COVERS_IN_MEMORY: usize = 16;
+const TRACK_COVERS_IN_MEMORY: usize = 40;
 
 #[derive(Clone)]
 enum Library {
@@ -147,6 +147,10 @@ enum Input {
     PlexSelected(u64, Result<(Server, String, plex::Plex), String>),
     Browse(String),
     Search(String),
+    TrackFilter(String, i32),
+    Spotlight(String),
+    SpotlightReady(String, Result<Vec<Song>, String>),
+    SpotlightPlay(String, usize, bool),
     Open(i32, usize, bool, bool),
     Favorite,
     Similar,
@@ -327,6 +331,10 @@ struct Worker {
     remote_pages: bool,
     visible_title: std::cell::RefCell<String>,
     navigation_section: String,
+    track_query: String,
+    track_sort: i32,
+    spotlight: Vec<Song>,
+    spotlight_query: String,
     relay: music_req::MusicReqClient,
     relay_url: String,
     home_requests: Vec<MusicReqJob>,
@@ -415,9 +423,13 @@ impl Worker {
         let navigation_section = self.navigation_section.clone();
         let albums = matches!(self.view, View::Albums(_) | View::Home(..));
         let home = matches!(self.view, View::Home(..));
-        let more = paged_grid
-            && (self.more || (!self.remote_pages && rows.len() > self.grid_start + PAGE));
-        let previous = paged_grid
+        let track_page = title == "Pistas";
+        let track_query = self.track_query.clone();
+        let track_sort = self.track_sort;
+        let more = (paged_grid || track_page)
+            && (self.more
+                || (paged_grid && !self.remote_pages && rows.len() > self.grid_start + PAGE));
+        let previous = (paged_grid || track_page)
             && if self.remote_pages {
                 self.offset > 0
             } else {
@@ -481,6 +493,9 @@ impl Worker {
                 .collect();
             decoded_tiles.lock().unwrap().clear();
             window.set_screen_title(title.into());
+            window.set_track_filter(track_query.into());
+            window.set_track_sort(track_sort);
+
             window.set_navigation_section(navigation_section.into());
             window.set_track_rows(tracks);
             window.set_playlists_screen(playlists);
@@ -862,7 +877,7 @@ impl Worker {
                     })
                     .collect(),
             ),
-            "Solicitudes" => return Err("Configura el servicio music-req de tu biblioteca".into()),
+            "Solicitudes" => View::Empty,
             _ => return Ok(()),
         };
         self.remote_pages = name == "Álbumes";
@@ -873,6 +888,41 @@ impl Worker {
         self.view = view;
         self.navigation_section = name.to_owned();
         self.display(name);
+        Ok(())
+    }
+
+    async fn track_page(&mut self, client: &Library, offset: usize) -> Result<(), String> {
+        let sort = match self.track_sort {
+            1 => "titleSort:desc",
+            2 => "grandparentTitle:asc",
+            _ => "titleSort:asc",
+        };
+        let mut tracks = match client {
+            Library::Plex(client) => client.track_page(offset, sort, &self.track_query).await?,
+            Library::Navidrome(client) => client.track_page(offset, &self.track_query).await?,
+        };
+        if matches!(client, Library::Navidrome(_)) {
+            let order = self.track_sort;
+            tracks.sort_by_cached_key(|song| {
+                if order == 2 {
+                    (song.artist.to_lowercase(), song.title.to_lowercase())
+                } else {
+                    (song.title.to_lowercase(), song.artist.to_lowercase())
+                }
+            });
+            if order == 1 {
+                tracks.reverse();
+            }
+        }
+        self.more = tracks.len() == 60;
+        if offset == 0 || !tracks.is_empty() {
+            self.view = View::Tracks(tracks);
+            self.navigation_section = "Pistas".into();
+            self.remote_pages = true;
+            self.offset = offset;
+            self.grid_start = 0;
+        }
+        self.display("Pistas");
         Ok(())
     }
 
@@ -1005,6 +1055,65 @@ impl Worker {
                 };
                 if let Some(location) = location {
                     self.restore(location);
+                }
+            }
+            Input::Browse(name)
+                if self.navigation_section == "Pistas"
+                    && matches!(name.as_str(), "more" | "earlier") =>
+            {
+                let offset = if name == "more" {
+                    self.offset + 60
+                } else {
+                    self.offset.saturating_sub(60)
+                };
+                self.track_page(&client, offset).await?;
+            }
+            Input::Browse(name) if name == "Pistas" => self.track_page(&client, 0).await?,
+            Input::TrackFilter(query, sort) => {
+                self.track_query = query.trim().into();
+                self.track_sort = sort;
+                self.track_page(&client, 0).await?;
+            }
+            Input::Spotlight(query) => {
+                self.spotlight_query = query.clone();
+                self.spotlight.clear();
+                let input = self.input.clone();
+                if !query.trim().is_empty() {
+                    tokio::spawn(async move {
+                        let result = client.search(query.trim()).await;
+                        let _ = input.send(Input::SpotlightReady(query, result));
+                    });
+                }
+            }
+            Input::SpotlightReady(query, result) => {
+                if self.spotlight_query == query {
+                    let (songs, message) = match result {
+                        Ok(songs) if songs.is_empty() => (songs, "Sin resultados".into()),
+                        Ok(songs) => (songs, String::new()),
+                        Err(error) => (Vec::new(), error),
+                    };
+                    let rows: Vec<_> = songs
+                        .iter()
+                        .map(|song| QueueRow {
+                            title: song.title.as_str().into(),
+                            artist: song.artist.as_str().into(),
+                        })
+                        .collect();
+                    self.spotlight = songs;
+                    let _ = self.window.upgrade_in_event_loop(move |window| {
+                        if window.get_spotlight_query().as_str() == query {
+                            window.set_spotlight_rows(ModelRc::new(VecModel::from(rows)));
+                            window.set_spotlight_message(message.into());
+                        }
+                    });
+                }
+            }
+            Input::SpotlightPlay(query, index, original) => {
+                if self.spotlight_query == query && index < self.spotlight.len() {
+                    self.play_tracks(self.spotlight.clone(), index, original, false);
+                    let _ = self
+                        .window
+                        .upgrade_in_event_loop(|window| window.set_spotlight_open(false));
                 }
             }
             Input::Browse(name) if name == "more" || name == "earlier" => {
@@ -1705,7 +1814,7 @@ impl Worker {
             } else {
                 let result = match library {
                     Library::Navidrome(client) => client.get_lyrics_by_song_id(&song.id).await,
-                    Library::Plex(_) => Ok(None),
+                    Library::Plex(client) => client.lyrics(&song.id).await,
                 };
                 if let Ok(Some(lyrics)) = &result {
                     cache.put_lyrics(&key, lyrics);
@@ -2024,15 +2133,45 @@ impl Worker {
                 }
             }
         }
+        let mut last_plex: Option<(Arc<plex::Plex>, String, f64, f64)> = None;
+        let mut timeline_job: Option<tokio::task::JoinHandle<()>> = None;
         let mut ticker = tokio::time::interval(Duration::from_secs(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = ticker.tick() => self.checkpoint(),
+                _ = ticker.tick() => {
+                    self.checkpoint();
+                    if timeline_job.as_ref().is_none_or(|job| job.is_finished()) {
+                        let current = match &self.library {
+                            Some(Library::Plex(plex)) => self.audio.inspect(|state| {
+                                state.current_song.as_ref().filter(|_| !state.is_loading).map(|song| {
+                                    let status = if state.is_playing { "playing" } else if state.position_secs >= state.duration_secs { "stopped" } else { "paused" };
+                                    (plex.clone(), song.id.clone(), status, state.position_secs, state.duration_secs)
+                                })
+                            }).flatten(),
+                            _ => None,
+                        };
+                        let previous = last_plex.take().filter(|(old, id, _, _)| {
+                            current.as_ref().is_none_or(|(server, current_id, ..)| !Arc::ptr_eq(old, server) || id != current_id)
+                        });
+                        last_plex = current.as_ref().filter(|(_, _, status, ..)| *status != "stopped")
+                            .map(|(plex, id, _, position, duration)| (plex.clone(), id.clone(), *position, *duration));
+                        if previous.is_some() || current.is_some() {
+                            timeline_job = Some(tokio::spawn(async move {
+                                if let Some((plex, id, position, duration)) = previous {
+                                    let _ = plex.timeline(&id, "stopped", position, duration).await;
+                                }
+                                if let Some((plex, id, status, position, duration)) = current {
+                                    let _ = plex.timeline(&id, status, position, duration).await;
+                                }
+                            }));
+                        }
+                    }
+                },
                 message = receiver.recv() => {
                     let Some(message) = message else { break };
                     if matches!(message, Input::Exit) { break; }
-                    let busy = !matches!(message, Input::Artwork(..) | Input::Tile(..) | Input::TileComplete(..)
+                    let busy = !matches!(message, Input::Spotlight(_) | Input::SpotlightReady(..) | Input::Artwork(..) | Input::Tile(..) | Input::TileComplete(..)
                         | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..)
                         | Input::StartPlex | Input::CancelPlex | Input::PlexAuthorized(..) | Input::PlexSelected(..));
                     let connection = matches!(message, Input::Connect(..) | Input::PickPlex(_));
@@ -2612,6 +2751,10 @@ fn main() -> anyhow::Result<()> {
         prefer_offline,
         playlists: Vec::new(),
         navigation_section: String::new(),
+        track_query: String::new(),
+        track_sort: 0,
+        spotlight: Vec::new(),
+        spotlight_query: String::new(),
         back: Vec::new(),
         forward: Vec::new(),
         offline_only: false,
@@ -2663,6 +2806,20 @@ fn main() -> anyhow::Result<()> {
     let send = sender.clone();
     window.on_browse(move |view| {
         let _ = send.send(Input::Browse(view.into()));
+    });
+    let send = sender.clone();
+    window.on_filter_tracks(move |query, sort| {
+        let _ = send.send(Input::TrackFilter(query.into(), sort));
+    });
+    let send = sender.clone();
+    window.on_spotlight_search(move |query| {
+        let _ = send.send(Input::Spotlight(query.into()));
+    });
+    let send = sender.clone();
+    window.on_spotlight_play(move |query, index, original| {
+        if index >= 0 {
+            let _ = send.send(Input::SpotlightPlay(query.into(), index as usize, original));
+        }
     });
     let send = sender.clone();
     window.on_search(move |query| {

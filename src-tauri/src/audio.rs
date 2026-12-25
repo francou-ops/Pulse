@@ -17,6 +17,7 @@ pub type ProviderResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> 
 
 pub trait PlaybackProvider: Send + Sync {
     fn account(&self) -> &str;
+    fn progressive_audio(&self) -> bool { true }
     fn downloads(&self) -> Option<Arc<crate::downloads::DownloadStore>>;
     fn open_audio<'a>(&'a self, id: &'a str, quality: &'a StreamingQuality) -> ProviderResult<'a, reqwest::Response>;
     fn scrobble<'a>(&'a self, id: &'a str, submission: bool) -> ProviderResult<'a, ()>;
@@ -399,6 +400,9 @@ impl AudioEngine {
                         let Some(c) = client.clone() else {
                             return;
                         };
+                        if !c.progressive_audio() {
+                            return;
+                        }
                         let sid = next_song.id.clone();
                         let q = if force_server.get() { StreamingQuality::Original } else { quality.clone() };
                         let (otx, orx) = tokio::sync::oneshot::channel();
@@ -971,6 +975,23 @@ impl AudioEngine {
                                 // Auto-advance when current track finishes
                                 let ended = sink.as_ref().map(|s| s.empty()).unwrap_or(false);
                                 if ended && !st.is_loading {
+                                    let transfer_error = current_bytes.as_ref()
+                                        .and_then(|(_, audio)| audio.transfer.as_ref())
+                                        .and_then(|transfer| transfer.state.lock().ok())
+                                        .and_then(|state| state.result.as_ref().and_then(|result| result.as_ref().err()).cloned());
+                                    let expected = st.current_song.as_ref().map_or(0.0, |song| f64::from(song.duration));
+                                    if let Some(error) = transfer_error.or_else(|| {
+                                        (st.duration_secs.max(expected) > pos + 4.0)
+                                            .then(|| "La pista se interrumpió antes de terminar".to_owned())
+                                    }) {
+                                        st.is_playing = false;
+                                        track_start_offset = pos;
+                                        track_play_instant = None;
+                                        st.error = Some(error);
+                                        media.update_playback(false, pos);
+                                        emit_state(&st);
+                                        continue;
+                                    }
                                     if let Some(next_idx) = next_queue_index(&st, false) {
                                         st.queue_index = next_idx;
                                         start_loading_current(
@@ -1091,7 +1112,7 @@ async fn transfer_audio(
         let reader = Arc::new(file.try_clone().await.map_err(|e| e.to_string())?.into_std().await);
         let length = response.content_length();
         // Some formats use tables at the end. Enable progressive reading only for FLAC.
-        let progressive = quality == StreamingQuality::Original
+        let progressive = client.progressive_audio() && quality == StreamingQuality::Original
             && response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
                 .is_some_and(|mime| matches!(mime.split(';').next(), Some("audio/flac" | "audio/x-flac")));
         let progress = Arc::new(Transfer { length, state: Mutex::new(TransferState::default()), changed: Condvar::new() });

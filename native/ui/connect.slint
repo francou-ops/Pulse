@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
 import { Pill, IconButton } from "widgets.slint";
 
 export component ConnectPanel inherits Rectangle {
@@ -9,6 +9,7 @@ export component ConnectPanel inherits Rectangle {
     in property <string> message;
     private property <int> method;
     private property <int> selected-server;
+    changed servers => { self.selected-server = 0; }
     callback connect(string, string, string, bool);
     callback start-plex();
     callback cancel-plex();
@@ -75,8 +76,28 @@ export component ConnectPanel inherits Rectangle {
                 color: #b2b2bf; font-size: 13px; wrap: word-wrap;
             }
             if root.servers.length > 0: Text { text: "Servidor de Plex"; color: #c8c8d1; font-size: 12px; font-weight: 600; }
-            if root.servers.length > 0: ComboBox {
-                height: 34px; model: root.servers; current-index <=> root.selected-server; enabled: !root.plex-waiting;
+            if root.servers.length > 0: Rectangle {
+                height: 36px; border-radius: 9px; border-width: 1px; border-color: #ffffff25; background: #ffffff0a;
+                Text {
+                    x: 12px; width: parent.width - 44px; height: parent.height;
+                    text: root.servers[root.selected-server]; color: #eeeeF2; vertical-alignment: center; overflow: elide;
+                }
+                Image { x: parent.width - 26px; width: 14px; height: 14px; source: @image-url("icons/chevron-right.svg"); colorize: #ffffff80; }
+                TouchArea { enabled: !root.plex-waiting; mouse-cursor: pointer; clicked => { server-menu.show(); } }
+                server-menu := PopupWindow {
+                    y: 39px; width: parent.width; height: min(170px, root.servers.length * 34px);
+                    close-policy: close-on-click-outside;
+                    Rectangle {
+                        width: parent.width; height: parent.height; background: #202029; border-radius: 8px;
+                        ListView {
+                            for name[index] in root.servers: Rectangle {
+                                height: 34px; border-radius: 7px; background: option.has-hover ? #ffffff1a : transparent;
+                                Text { x: 12px; width: parent.width - 24px; height: parent.height; text: name; color: #ffffff; vertical-alignment: center; overflow: elide; }
+                                option := TouchArea { mouse-cursor: pointer; clicked => { root.selected-server = index; server-menu.close(); } }
+                            }
+                        }
+                    }
+                }
             }
             HorizontalLayout {
                 spacing: 8px; height: 38px; alignment: start;
