@@ -2257,7 +2257,7 @@ fn cover_accent(path: &std::path::Path) -> Option<slint::Color> {
             })
         })
         .find(|rgb| luminance(*rgb) >= 0.20)?;
-    Some(slint::Color::from_rgb_u8(rgb[0], rgb[1], rgb[2]))
+    Some(slint::Color::from_rgb_u8(r, g, b))
 }
 
 fn playlist_collage(paths: Vec<PathBuf>, size: u32) -> Option<image::RgbaImage> {

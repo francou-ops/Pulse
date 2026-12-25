@@ -2,7 +2,7 @@ use crate::{plex::Plex, session::Server};
 use reqwest::{header::HeaderValue, Client, Method, Url};
 use serde::Deserialize;
 use std::{process::Command, time::Duration};
-use tokio::time::{sleep, Instant};
+use tokio::time::Instant;
 
 const PLEX_API: &str = "https://plex.tv/api/v2";
 const PRODUCT: &str = "Pulse Native";
