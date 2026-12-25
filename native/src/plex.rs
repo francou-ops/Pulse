@@ -124,6 +124,27 @@ impl Plex {
             .collect())
     }
 
+    pub async fn artist_album_count(&self, id: &str) -> Result<u32, String> {
+        let path = format!("/library/metadata/{}/children", numeric_id(id)?);
+        let data: Value = Self::send(self.request(&path)?.timeout(Duration::from_secs(4)).query(
+            &[
+                ("X-Plex-Container-Start", "0"),
+                ("X-Plex-Container-Size", "1"),
+            ],
+        ))
+        .await?
+        .json()
+        .await
+        .map_err(|_| "Respuesta de artista inválida")?;
+        if let Some(count) = number(&data["MediaContainer"], "totalSize") {
+            return Ok(count);
+        }
+        if number(&data["MediaContainer"], "size") == Some(0) {
+            return Ok(0);
+        }
+        Ok(self.artist_albums(id).await?.len() as u32)
+    }
+
     pub async fn artist_albums(&self, id: &str) -> Result<Vec<Album>, String> {
         let response = self
             .json(&format!("/library/metadata/{}/children", numeric_id(id)?))
@@ -359,16 +380,7 @@ impl Plex {
             bytes.extend_from_slice(&chunk);
         }
         let text = String::from_utf8(bytes).map_err(|_| "Las letras de Plex no están en UTF-8")?;
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
-        let lines = crate::subsonic::parse_lrc(&text);
-        Ok(Some(crate::models::LyricsPayload {
-            source: "plex".into(),
-            synced: !lines.is_empty(),
-            plain: lines.is_empty().then_some(text),
-            lines,
-        }))
+        Ok(parse_plex_lyrics(&text))
     }
 
     pub async fn playlists(&self) -> Result<Vec<crate::models::Playlist>, String> {
@@ -551,6 +563,72 @@ fn parse_music_hubs(response: &Value) -> crate::models::SearchResults {
     }
 }
 
+pub(crate) fn parse_plex_lyrics(text: &str) -> Option<crate::models::LyricsPayload> {
+    use crate::models::{LyricLine, LyricsPayload};
+    let text = text.trim().trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.starts_with('{') || text.starts_with("[{") {
+        let json: Value = serde_json::from_str(text).ok()?;
+        let lyrics = items(&json, "Lyrics");
+        // Prefer timed lyrics when Plex supplies several streams.
+        for entry in lyrics
+            .iter()
+            .filter(|v| v["timed"].as_bool() == Some(true))
+            .chain(lyrics.iter().filter(|v| v["timed"].as_bool() != Some(true)))
+        {
+            let mut lines = Vec::new();
+            let mut plain = Vec::new();
+            let timed = entry["timed"].as_bool() == Some(true);
+            for line in entry["Line"].as_array().into_iter().flatten() {
+                let spans = line["Span"].as_array().into_iter().flatten();
+                let text = spans
+                    .clone()
+                    .filter_map(|span| span["text"].as_str())
+                    .collect::<String>();
+                let text = if text.is_empty() {
+                    line["text"].as_str().unwrap_or("")
+                } else {
+                    &text
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                plain.push(text.to_owned());
+                let offset = number(line, "startOffset")
+                    .or_else(|| spans.filter_map(|span| number(span, "startOffset")).next());
+                if let Some(offset) = offset.filter(|_| timed) {
+                    lines.push(LyricLine {
+                        time_ms: u64::from(offset),
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            if !plain.is_empty() {
+                let synced = timed && lines.len() == plain.len();
+                return Some(LyricsPayload {
+                    source: "plex".into(),
+                    synced,
+                    plain: (!synced).then(|| plain.join("\n")),
+                    lines: if synced { lines } else { Vec::new() },
+                });
+            }
+        }
+        return None;
+    }
+    if text.starts_with('<') {
+        return None;
+    }
+    let lines = crate::subsonic::parse_lrc(text);
+    Some(LyricsPayload {
+        source: "plex".into(),
+        synced: !lines.is_empty(),
+        plain: lines.is_empty().then(|| text.to_owned()),
+        lines,
+    })
+}
+
 fn numeric_id(id: &str) -> Result<&str, String> {
     if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
         Ok(id)
@@ -582,6 +660,13 @@ fn rating(value: &Value) -> bool {
 }
 
 fn song(value: &Value) -> Option<Song> {
+    let media = &value["Media"][0];
+    let audio = media["Part"][0]["Stream"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|stream| number(stream, "streamType") == Some(2))
+        .unwrap_or(&Value::Null);
     Some(Song {
         id: field(value, "ratingKey")?,
         title: field(value, "title")?,
@@ -596,8 +681,8 @@ fn song(value: &Value) -> Option<Song> {
         year: number(value, "year"),
         suffix: field(&value["Media"][0], "container"),
         bit_rate: number(&value["Media"][0], "bitrate"),
-        sampling_rate: None,
-        bit_depth: None,
+        sampling_rate: number(audio, "samplingRate").or_else(|| number(media, "audioSamplingRate")),
+        bit_depth: number(audio, "bitDepth").or_else(|| number(media, "audioBitDepth")),
         genre: None,
         starred: rating(value),
     })
@@ -623,7 +708,39 @@ fn parse_artist(value: &Value) -> Option<crate::models::Artist> {
         id: field(value, "ratingKey")?,
         name: field(value, "title")?,
         cover_art: field(value, "thumb"),
-        album_count: number(value, "childCount").unwrap_or(0),
+        album_count: number(value, "childCount")
+            .or_else(|| number(value, "albumCount"))
+            .unwrap_or(0),
         starred: rating(value),
     })
+}
+
+#[cfg(test)]
+mod regressions {
+    use super::*;
+
+    #[test]
+    fn decodes_timed_plex_spans_without_rendering_the_envelope() {
+        let body = r#"{"MediaContainer":{"Lyrics":[{"timed":true,"Line":[
+            {"startOffset":30,"Span":[{"text":"Línea "},{"text":"de prueba"}]},
+            {"Span":[{"text":"Segunda línea","startOffset":1900}]}
+        ]}]}}"#;
+        let parsed = parse_plex_lyrics(body).unwrap();
+        assert!(parsed.synced);
+        assert!(parsed.plain.is_none());
+        assert_eq!(parsed.lines[0].time_ms, 30);
+        assert_eq!(parsed.lines[0].text, "Línea de prueba");
+        assert_eq!(parsed.lines[1].time_ms, 1900);
+    }
+
+    #[test]
+    fn keeps_lrc_and_plain_text_and_rejects_unknown_json() {
+        let timed = parse_plex_lyrics("[00:01.50]Prueba").unwrap();
+        assert_eq!(timed.lines[0].time_ms, 1500);
+        assert_eq!(
+            parse_plex_lyrics("Prueba").unwrap().plain.as_deref(),
+            Some("Prueba")
+        );
+        assert!(parse_plex_lyrics(r#"{"error":"missing"}"#).is_none());
+    }
 }

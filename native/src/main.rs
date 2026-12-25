@@ -45,7 +45,9 @@ slint::include_modules!();
 const PAGE: usize = 24;
 const GRID_COVER: u32 = 420;
 const TRACK_COVER: u32 = 96;
-const GRID_COVERS_IN_MEMORY: usize = PAGE;
+const GRID_COVERS_IN_MEMORY: usize = 16;
+const ARTIST_COVER: u32 = 344;
+const ARTIST_COVERS_IN_MEMORY: usize = 20;
 const TRACK_COVERS_IN_MEMORY: usize = 40;
 
 #[derive(Clone)]
@@ -172,6 +174,10 @@ enum Input {
     RequestSearchReady(i32, Result<Vec<MusicReqSearchItem>, String>),
     RequestResult(i32, String),
     RequestBack,
+    RequestAlbumReady(
+        i32,
+        Result<(MusicReqSearchItem, Result<Vec<MusicReqSearchItem>, String>), String>,
+    ),
     SpotlightPlay(String, usize, bool),
     Open(i32, usize, bool, bool),
     Favorite,
@@ -202,7 +208,7 @@ enum View {
     Empty,
     Home(Vec<Album>, Vec<(String, usize)>),
     Albums(Vec<Album>),
-    Artists(Vec<Artist>),
+    Artists(Arc<[Artist]>),
     Tracks(Vec<Song>),
     Favorites(Vec<Song>, String),
     Collection {
@@ -285,7 +291,16 @@ impl View {
                 .collect(),
             Self::Artists(artists) => artists
                 .iter()
-                .map(|a| row(&a.name, &format!("{} álbumes", a.album_count)))
+                .map(|a| {
+                    row(
+                        &a.name,
+                        &if a.album_count == 0 {
+                            String::new()
+                        } else {
+                            album_count_label(a.album_count)
+                        },
+                    )
+                })
                 .collect(),
             Self::Playlists(playlists) => playlists
                 .iter()
@@ -341,6 +356,7 @@ struct Worker {
     more: bool,
     view_id: Arc<AtomicI32>,
     tile_slots: Arc<tokio::sync::Semaphore>,
+    artist_center: Arc<AtomicI32>,
     artwork_slot: Arc<tokio::sync::Semaphore>,
     requested_tiles: RefCell<HashSet<i32>>,
     decoded_tiles: Arc<Mutex<VecDeque<usize>>>,
@@ -352,7 +368,9 @@ struct Worker {
     track_sort: i32,
     spotlight: Vec<SearchHit>,
     discovery: Vec<MusicReqSearchItem>,
-    discovery_album: String,
+    request_album: Option<MusicReqSearchItem>,
+    request_album_tracks: Vec<MusicReqSearchItem>,
+    request_album_revision: i32,
     discovery_query: String,
     discovery_album_mode: bool,
     pending_requests: std::collections::HashMap<(String, String, String), Instant>,
@@ -425,6 +443,7 @@ impl Worker {
             self.view,
             View::Albums(_) | View::Artists(_) | View::Playlists(_)
         );
+        let artist_grid = matches!(self.view, View::Artists(_));
         let playlists = matches!(self.view, View::Playlists(_));
         let collection = match &self.view {
             View::Collection {
@@ -455,16 +474,16 @@ impl Worker {
         let track_page = title == "Pistas";
         let track_query = self.track_query.clone();
         let track_sort = self.track_sort;
-        let more = (paged_grid || track_page)
+        let more = (!artist_grid && paged_grid || track_page)
             && (self.more
                 || (paged_grid && !self.remote_pages && rows.len() > self.grid_start + PAGE));
-        let previous = (paged_grid || track_page)
+        let previous = (!artist_grid && paged_grid || track_page)
             && if self.remote_pages {
                 self.offset > 0
             } else {
                 self.grid_start > 0
             };
-        if paged_grid {
+        if paged_grid && !artist_grid {
             rows = rows.into_iter().skip(self.grid_start).take(PAGE).collect();
         }
         let sections: Vec<_> = match &self.view {
@@ -483,6 +502,7 @@ impl Worker {
         };
         let id = self.view_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         self.requested_tiles.borrow_mut().clear();
+        self.artist_center.store(0, Ordering::Relaxed);
         let decoded_tiles = self.decoded_tiles.clone();
         let downloads = if tracks {
             self.library
@@ -551,6 +571,7 @@ impl Worker {
             window.set_grid_sections(ModelRc::new(VecModel::from(sections)));
             window.set_home(home);
             window.set_album_grid(albums);
+            window.set_artist_grid(artist_grid);
             window.set_grid(home || paged_grid);
             window.set_view_id(id);
             update_grid_rows(&window);
@@ -667,6 +688,7 @@ impl Worker {
         self.library = Some(library);
         self.playlists.clear();
         self.cancel_request_search();
+        self.close_request_album();
         self.discovery.clear();
         self.pending_requests.clear();
         if let Some(task) = self.spotlight_task.take() {
@@ -679,7 +701,7 @@ impl Worker {
             window.set_request_results(ModelRc::default());
             window.set_request_covers(ModelRc::default());
             window.set_request_query("".into());
-            window.set_request_album("".into());
+            window.set_request_album_open(false);
             window.set_spotlight_open(false);
         });
         self.display_playlist_options();
@@ -894,7 +916,7 @@ impl Worker {
                 }
                 View::Home(albums, sections)
             }
-            "Artistas" => View::Artists(client.artists().await?),
+            "Artistas" => View::Artists(client.artists().await?.into()),
             "Ajustes" => View::Empty,
             "Álbumes" => View::Albums(client.albums(0).await?),
             "Favoritos" => View::Favorites(client.favorites().await?, String::new()),
@@ -1025,6 +1047,7 @@ impl Worker {
                     | Input::PollRequests
                     | Input::RequestsReady(..)
                     | Input::RequestSearchReady(..)
+                    | Input::RequestAlbumReady(..)
                     | Input::DownloadFinished(..)
             )
         {
@@ -1196,7 +1219,11 @@ impl Worker {
                                 SearchHit::Artist(item) => (
                                     "ARTISTAS",
                                     item.name.clone(),
-                                    format!("{} álbumes", item.album_count),
+                                    if item.album_count > 0 {
+                                        album_count_label(item.album_count)
+                                    } else {
+                                        String::new()
+                                    },
                                     String::new(),
                                     "",
                                 ),
@@ -1288,8 +1315,9 @@ impl Worker {
             Input::RequestSearchReady(revision, result) => {
                 self.finish_request_search(revision, result)
             }
-            Input::RequestBack => {
-                self.find_requests(self.discovery_query.clone(), self.discovery_album_mode)
+            Input::RequestBack => self.close_request_album(),
+            Input::RequestAlbumReady(revision, result) => {
+                self.finish_request_album(revision, result)
             }
             Input::RequestResult(index, action) => self.request_result(index, &action).await?,
             Input::Browse(name) if name == "more" || name == "earlier" => {
@@ -1482,7 +1510,7 @@ impl Worker {
                     .map_err(|error| error.to_string())?;
                 self.cancel_request_search();
                 self.discovery.clear();
-                self.discovery_album.clear();
+                self.close_request_album();
                 self.relay_url = url.clone();
                 self.home_requests.clear();
                 self.pending_requests.clear();
@@ -1954,6 +1982,7 @@ impl Worker {
             .collect();
         let preview = requests.first().cloned().unwrap_or_default();
         let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_request_active_jobs(running + queued > 0);
             window.set_request_count(count.into());
             window.set_request_total(requests.len() as i32);
             window.set_request_preview(preview);
@@ -1970,7 +1999,24 @@ impl Worker {
         let window = self.window.clone();
         let key = format!("native_{}_{}", library.playback().account(), song.id);
         tokio::spawn(async move {
-            let lyrics = if let Some(lyrics) = cache.get_lyrics(&key) {
+            let cached = cache.get_lyrics(&key);
+            let cached = match cached {
+                Some(lyrics)
+                    if lyrics.source == "plex"
+                        && lyrics
+                            .plain
+                            .as_deref()
+                            .is_some_and(|text| text.trim_start().starts_with(['{', '[', '<'])) =>
+                {
+                    let parsed = lyrics.plain.as_deref().and_then(plex::parse_plex_lyrics);
+                    if let Some(value) = &parsed {
+                        cache.put_lyrics(&key, value);
+                    }
+                    parsed
+                }
+                other => other,
+            };
+            let lyrics = if let Some(lyrics) = cached {
                 Ok(Some(lyrics))
             } else {
                 let result = match library {
@@ -2017,6 +2063,13 @@ impl Worker {
         }
         let song_cover = |song: &Song| song.cover_art.clone();
         let target = (self.grid_start as i32 + index).max(0) as usize;
+        let album_count_id = match (&self.view, &library) {
+            (View::Artists(rows), Library::Plex(_)) => rows
+                .get(target)
+                .filter(|artist| artist.album_count == 0)
+                .map(|artist| artist.id.clone()),
+            _ => None,
+        };
         let (cover, playlist, mut collage, size, radius, limit) = match &self.view {
             View::Home(rows, _) | View::Albums(rows) => (
                 rows.get(target).and_then(|row| row.cover_art.clone()),
@@ -2030,9 +2083,9 @@ impl Worker {
                 rows.get(target).and_then(|row| row.cover_art.clone()),
                 None,
                 Vec::new(),
-                GRID_COVER,
+                ARTIST_COVER,
                 25.0,
-                GRID_COVERS_IN_MEMORY,
+                ARTIST_COVERS_IN_MEMORY,
             ),
             View::Playlists(rows) => (
                 rows.get(target).and_then(|row| row.cover_art.clone()),
@@ -2072,7 +2125,7 @@ impl Worker {
                 TRACK_COVERS_IN_MEMORY,
             ),
         };
-        if cover.is_none() && playlist.is_none() && collage.is_empty() {
+        if cover.is_none() && playlist.is_none() && collage.is_empty() && album_count_id.is_none() {
             return;
         }
         let cache = self.cache.clone();
@@ -2080,6 +2133,7 @@ impl Worker {
         let slots = self.tile_slots.clone();
         let generation = self.view_id.clone();
         let decoded = self.decoded_tiles.clone();
+        let center = self.artist_center.clone();
         let input = self.input.clone();
         tokio::spawn(async move {
             let Ok(_permit) = slots.acquire_owned().await else {
@@ -2088,47 +2142,72 @@ impl Worker {
             if generation.load(Ordering::Relaxed) != id {
                 return;
             }
-            let provider = library.playback();
-            let fetched_size = if size == GRID_COVER { 512 } else { TRACK_COVER };
-            let single = if let Some(cover) = cover {
-                let mut result = cached_cover(&provider, &cache, &cover, fetched_size).await;
-                if result.is_err() && generation.load(Ordering::Relaxed) == id {
-                    result = cached_cover(&provider, &cache, &cover, size).await;
-                }
-                result.ok()
-            } else {
-                None
-            };
-            let mut tiles = Vec::new();
-            if single.is_none() {
-                if let Some(playlist) = playlist {
-                    if let Ok(songs) = library.playlist(&playlist).await {
-                        collage = playlist_cover_ids(&songs);
-                    }
-                }
-                for cover in collage {
-                    if generation.load(Ordering::Relaxed) != id {
-                        return;
-                    }
-                    if let Ok(path) = cached_cover(&provider, &cache, &cover, 256).await {
-                        tiles.push(path);
-                    }
-                }
+            if size == ARTIST_COVER
+                && center.load(Ordering::Relaxed) > 0
+                && center.load(Ordering::Relaxed).abs_diff(index)
+                    > (ARTIST_COVERS_IN_MEMORY + 4) as u32
+            {
+                let _ = input.send(Input::TileComplete(id, index));
+                return;
             }
-            let pixels = tokio::task::spawn_blocking(move || {
-                let cover = if let Some(path) = single {
-                    decode_cover(path, size).ok()
+            let count = async {
+                if let (Some(artist), Library::Plex(plex)) = (album_count_id, &library) {
+                    plex.artist_album_count(&artist).await.ok()
                 } else {
-                    playlist_collage(tiles, size)
-                }?;
-                Some(mask_cover(cover, radius))
-            })
-            .await
-            .ok()
-            .flatten();
+                    None
+                }
+            };
+            let artwork = async {
+                let provider = library.playback();
+                let fetched_size = if size == GRID_COVER { 512 } else { size };
+                let single = if let Some(cover) = cover {
+                    let mut result = cached_cover(&provider, &cache, &cover, fetched_size).await;
+                    if result.is_err() && generation.load(Ordering::Relaxed) == id {
+                        result = cached_cover(&provider, &cache, &cover, size).await;
+                    }
+                    result.ok()
+                } else {
+                    None
+                };
+                let mut tiles = Vec::new();
+                if single.is_none() {
+                    if let Some(playlist) = playlist {
+                        if let Ok(songs) = library.playlist(&playlist).await {
+                            collage = playlist_cover_ids(&songs);
+                        }
+                    }
+                    for cover in collage {
+                        if generation.load(Ordering::Relaxed) != id {
+                            return None;
+                        }
+                        if let Ok(path) = cached_cover(&provider, &cache, &cover, 256).await {
+                            tiles.push(path);
+                        }
+                    }
+                }
+                tokio::task::spawn_blocking(move || {
+                    let cover = if let Some(path) = single {
+                        decode_cover(path, size).ok()
+                    } else {
+                        playlist_collage(tiles, size)
+                    }?;
+                    Some(mask_cover(cover, radius))
+                })
+                .await
+                .ok()
+                .flatten()
+            };
+            let (pixels, count) = tokio::join!(artwork, count);
             let _ = window.upgrade_in_event_loop(move |window| {
                 if window.get_view_id() != id {
                     return;
+                }
+                if let Some(count) = count {
+                    let entries = window.get_entries();
+                    if let Some(mut entry) = entries.row_data(index as usize) {
+                        entry.subtitle = album_count_label(count).into();
+                        entries.set_row_data(index as usize, entry);
+                    }
                 }
                 if let Some(pixels) = pixels {
                     if index < 0 {
@@ -2138,8 +2217,29 @@ impl Worker {
                         let index = index as usize;
                         let mut decoded = decoded.lock().unwrap();
                         if decoded.len() >= limit {
-                            if let Some(old_index) = decoded.pop_front() {
+                            let remove = if size == ARTIST_COVER {
+                                let visible = center.load(Ordering::Relaxed).max(0) as usize;
+                                let farthest = decoded
+                                    .iter()
+                                    .enumerate()
+                                    .max_by_key(|(_, tile)| tile.abs_diff(visible));
+                                if let Some((position, tile)) = farthest {
+                                    if index.abs_diff(visible) <= tile.abs_diff(visible) {
+                                        decoded.remove(position)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                decoded.pop_front()
+                            };
+                            if let Some(old_index) = remove {
                                 model.set_row_data(old_index, slint::Image::default());
+                            } else {
+                                let _ = input.send(Input::TileComplete(id, index as i32));
+                                return;
                             }
                         }
                         model.set_row_data(index, to_slint_image(pixels));
@@ -2335,7 +2435,7 @@ impl Worker {
                     let Some(message) = message else { break };
                     if matches!(message, Input::Exit) { break; }
                     let busy = !matches!(message, Input::Spotlight(_) | Input::SpotlightReady(..) | Input::Artwork(..) | Input::Tile(..) | Input::TileComplete(..)
-                        | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..) | Input::RequestSearch(..) | Input::RequestSearchReady(..)
+                        | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..) | Input::RequestSearch(..) | Input::RequestSearchReady(..) | Input::RequestAlbumReady(..)
                         | Input::StartPlex | Input::CancelPlex | Input::PlexAuthorized(..) | Input::PlexSelected(..));
                     let connection = matches!(message, Input::Connect(..) | Input::PickPlex(_));
                     let activity = matches!(message, Input::RequestAction(..) | Input::DownloadFinished(..));
@@ -2790,13 +2890,15 @@ fn audio_badge(song: &Song, quality: &str) -> (String, String) {
         return (format, detail);
     }
     let mut detail = Vec::new();
-    if let Some(depth) = song.bit_depth.filter(|depth| *depth >= 16) {
+    if let Some(depth) = song.bit_depth.filter(|depth| *depth > 0) {
         detail.push(format!("{depth}b"));
     }
     if let Some(rate) = song.sampling_rate.filter(|rate| *rate > 0) {
-        let khz = f64::from(rate) / 1000.0;
-        let precision = usize::from(rate % 1000 != 0);
-        detail.push(format!("{khz:.precision$}kHz"));
+        let khz = format!("{:.3}", f64::from(rate) / 1000.0);
+        detail.push(format!(
+            "{}kHz",
+            khz.trim_end_matches('0').trim_end_matches('.')
+        ));
     } else if let Some(rate) = song.bit_rate.filter(|rate| *rate > 0) {
         detail.push(format!("{rate}kbps"));
     }
@@ -2804,6 +2906,14 @@ fn audio_badge(song: &Song, quality: &str) -> (String, String) {
         song.suffix.as_deref().unwrap_or("AUDIO").to_uppercase(),
         detail.join(" · "),
     )
+}
+
+fn album_count_label(count: u32) -> String {
+    if count == 1 {
+        "1 álbum".into()
+    } else {
+        format!("{count} álbumes")
+    }
 }
 
 fn clock(seconds: f64) -> String {
@@ -2886,6 +2996,7 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let (sender, receiver) = mpsc::unbounded_channel();
+    let artist_center = Arc::new(AtomicI32::new(0));
     let worker = Worker {
         window: window.as_weak(),
         cache,
@@ -2899,6 +3010,7 @@ fn main() -> anyhow::Result<()> {
         more: false,
         view_id: Arc::new(AtomicI32::new(0)),
         tile_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+        artist_center: artist_center.clone(),
         artwork_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         requested_tiles: RefCell::new(HashSet::new()),
         decoded_tiles: Arc::new(Mutex::new(VecDeque::new())),
@@ -2920,7 +3032,9 @@ fn main() -> anyhow::Result<()> {
         track_sort: 0,
         spotlight: Vec::new(),
         discovery: Vec::new(),
-        discovery_album: String::new(),
+        request_album: None,
+        request_album_tracks: Vec::new(),
+        request_album_revision: 0,
         discovery_query: String::new(),
         discovery_album_mode: false,
         pending_requests: Default::default(),
@@ -3068,6 +3182,7 @@ fn main() -> anyhow::Result<()> {
     let engine = audio.clone();
     let tile_events = sender.clone();
     let weak = window.as_weak();
+    window.on_artist_center_changed(move |center| artist_center.store(center, Ordering::Relaxed));
     window.on_load_cover(move |id, index| {
         let Some(window) = weak.upgrade() else { return };
         if id == window.get_view_id()
@@ -3197,8 +3312,6 @@ fn main() -> anyhow::Result<()> {
             }
         }
     });
-    window.on_toggle(move || engine.send(AudioCommand::TogglePause));
-    let engine = audio.clone();
     window.on_previous(move || engine.send(AudioCommand::Prev));
     let engine = audio.clone();
     window.on_next(move || engine.send(AudioCommand::Next));
@@ -3209,6 +3322,12 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let pending_seek = Rc::new(RefCell::new(None));
+    let seek_preview = pending_seek.clone();
+    let engine = audio.clone();
+    window.on_toggle(move || {
+        seek_preview.borrow_mut().take();
+        engine.send(AudioCommand::TogglePause);
+    });
     let next_seek = pending_seek.clone();
     let engine = audio.clone();
     let weak = window.as_weak();

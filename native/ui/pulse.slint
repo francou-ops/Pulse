@@ -3,7 +3,7 @@ import "fonts/Inter-Medium.ttf";
 import "fonts/Inter-SemiBold.ttf";
 import "fonts/Inter-Bold.ttf";
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { DiscoverItem, RequestPage, SearchField } from "discovery.slint";
+import { DiscoverItem, RequestAlbumPanel, RequestPage, SearchField } from "discovery.slint";
 export { DiscoverItem }
 import { SettingsPage } from "settings.slint";
 import { ConnectPanel } from "connect.slint";
@@ -68,6 +68,9 @@ export component PulseWindow inherits Window {
     in-out property <int> download-quality;
     in property <string> relay-url;
     in property <[RequestPreview]> activity-jobs;
+    in property <bool> request-active-jobs;
+    in property <bool> artist-grid;
+    callback artist-center-changed(int);
     in property <[image]> activity-covers;
     in property <[RequestPreview]> local-jobs;
     in property <string> activity-error;
@@ -193,7 +196,14 @@ export component PulseWindow inherits Window {
     in property <[image]> request-covers;
     in-out property <string> request-query;
     in-out property <bool> request-albums;
-    in property <string> request-album;
+    in-out property <bool> request-album-open;
+    in property <int> request-album-ticket;
+    in property <DiscoverItem> request-album-info;
+    in property <image> request-album-cover;
+    in property <[DiscoverItem]> request-album-tracks;
+    in property <bool> request-album-loading;
+    in property <bool> request-album-available;
+    in property <string> request-album-message;
     in property <string> request-message;
     callback request-search(string, bool);
     callback request-result(int, string);
@@ -364,14 +374,14 @@ export component PulseWindow inherits Window {
                         if root.macos-overlay: TouchArea {
                             pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { root.drag-window(); } }
                         }
-                        if root.can-go-back || root.can-go-forward: HorizontalLayout {
-                            alignment: start; padding-left: 24px; spacing: 6px;
+                        if root.connected: Rectangle {
+                            x: 24px; y: 10px; width: 62px; height: 28px;
                             IconButton {
-                                border-radius: 14px; background: #ffffff12; label: "Atrás"; enabled: root.can-go-back;
+                                x: 0; y: 0; border-radius: 14px; background: #ffffff12; label: "Atrás"; enabled: root.can-go-back;
                                 icon: @image-url("icons/chevron-left.svg"); activate => { root.browse("back"); }
                             }
                             IconButton {
-                                border-radius: 14px; background: #ffffff12; label: "Adelante"; enabled: root.can-go-forward;
+                                x: 34px; y: 0; border-radius: 14px; background: #ffffff12; label: "Adelante"; enabled: root.can-go-forward;
                                 icon: @image-url("icons/chevron-right.svg"); activate => { root.browse("forward"); }
                             }
                         }
@@ -436,12 +446,11 @@ export component PulseWindow inherits Window {
                         }
                         if root.screen-title == "Solicitudes": RequestPage {
                             enabled: root.request-enabled; accent: root.theme-accent;
-                            albums <=> root.request-albums; query <=> root.request-query; album: root.request-album;
+                            albums <=> root.request-albums; query <=> root.request-query;
                             results: root.request-results; covers: root.request-covers; jobs: root.activity-jobs; job-covers: root.activity-covers;
-                            message: root.request-message; activity-error: root.activity-error;
+                            message: root.request-message; activity-error: root.activity-error; active-jobs: root.request-active-jobs;
                             search(query, albums) => { root.request-search(query, albums); }
                             result-action(index, action) => { root.request-result(index, action); }
-                            back => { root.request-back(); }
                             activity => { root.activity-open = true; }
                             refresh => { root.poll-requests(); }
                             configure => { root.settings-tab = 1; root.browse("Ajustes"); }
@@ -578,6 +587,8 @@ export component PulseWindow inherits Window {
                             viewport-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
                             changed generation => { self.viewport-y = 0px; }
+                            property <int> artist-center: root.artist-grid ? max(0, floor((-self.viewport-y + self.visible-height / 2) / self.pitch) * root.columns + floor(root.columns / 2)) : 0;
+                            changed artist-center => { if (root.artist-grid) { root.artist-center-changed(self.artist-center); } }
                             vertical-stretch: 1;
                             if root.home: Rectangle {
                                 width: cover-grid.visible-width; y: 0; height: cover-grid.summary-height;
@@ -904,13 +915,13 @@ export component PulseWindow inherits Window {
     }
 
     if root.connected && root.lyrics-open: Rectangle {
-        x: 0; y: root.macos-overlay ? 38px : 0px;
-        width: root.width; height: root.height - self.y - 80px;
+        x: 0; y: 0;
+        width: root.width; height: root.height - 80px;
         background: #0b0b0f;
         Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.glow-mask; colorize: root.theme-accent; image-fit: fill; }
         TouchArea { }
         IconButton {
-            x: parent.width - 48px; y: 14px; label: "Cerrar letras";
+            x: parent.width - 48px; y: root.macos-overlay ? 24px : 14px; label: "Cerrar letras";
             icon: @image-url("icons/x.svg"); activate => { root.lyrics-open = false; }
         }
         FocusScope {
@@ -1130,6 +1141,23 @@ export component PulseWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+    if root.connected && root.request-album-open: Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height; background: #000000b8;
+        function dismiss() { root.request-album-open = false; root.request-back(); shortcuts.focus(); }
+        TouchArea { clicked => { parent.dismiss(); } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { parent.dismiss(); return accept; } return reject; }
+        }
+        RequestAlbumPanel {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(640px, parent.width - 48px); height: min(parent.height * 0.82, 154px + max(130px, root.request-album-tracks.length * 58px + 16px));
+            album: root.request-album-info; artwork: root.request-album-cover; tracks: root.request-album-tracks;
+            loading: root.request-album-loading; available: root.request-album-available; message: root.request-album-message;
+            close => { parent.dismiss(); }
+            action(index, kind) => { root.request-result(index, kind); }
         }
     }
     if root.connected && root.spotlight-open: Rectangle {

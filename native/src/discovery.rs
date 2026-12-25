@@ -238,7 +238,7 @@ impl Worker {
         self.cancel_request_search();
         self.discovery_query = query.clone();
         self.discovery_album_mode = albums;
-        self.discovery_album.clear();
+        self.close_request_album();
         self.discovery.clear();
         if query.trim().is_empty() || self.relay_url.is_empty() {
             self.publish_discovery("");
@@ -279,41 +279,71 @@ impl Worker {
         }
     }
 
-    pub(super) async fn request_result(&mut self, index: i32, action: &str) -> Result<(), String> {
-        let item = self
-            .discovery
-            .get(index as usize)
-            .cloned()
-            .ok_or("El resultado ya no está disponible")?;
-        match action {
-            "artist" => {
-                let query = item.artist.clone();
-                let _ = self.window.upgrade_in_event_loop(move |window| {
-                    window.set_request_query(query.into());
-                    window.set_request_albums(true);
-                });
-                self.find_requests(item.artist, true);
-            }
-            "album" => {
+    pub(super) fn close_request_album(&mut self) {
+        self.request_album_revision = self.request_album_revision.wrapping_add(1);
+        self.request_album = None;
+        self.request_album_tracks.clear();
+        let _ = self.window.upgrade_in_event_loop(|window| {
+            window.set_request_album_open(false);
+            window.set_request_album_tracks(ModelRc::default());
+            window.set_request_album_cover(slint::Image::default());
+        });
+    }
+
+    fn open_request_album(&mut self, item: MusicReqSearchItem, index: i32) {
+        self.request_album_revision = self.request_album_revision.wrapping_add(1);
+        self.request_album = None;
+        self.request_album_tracks.clear();
+        let revision = self.request_album_revision;
+        let title = if item.item_type == "album" {
+            item.title.clone()
+        } else {
+            item.album.clone()
+        };
+        let artist = item.artist.clone();
+        let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_request_album_ticket(revision);
+            window.set_request_album_cover(
+                window
+                    .get_request_covers()
+                    .row_data(index as usize)
+                    .unwrap_or_default(),
+            );
+            window.set_request_album_info(DiscoverItem {
+                title: title.into(),
+                subtitle: artist.into(),
+                ..Default::default()
+            });
+            window.set_request_album_tracks(ModelRc::default());
+            window.set_request_album_message("Cargando pistas…".into());
+            window.set_request_album_available(false);
+            window.set_request_album_loading(true);
+            window.set_request_album_open(true);
+        });
+        let relay = self.relay.clone();
+        let url = self.relay_url.clone();
+        let input = self.input.clone();
+        let provider = self.library.as_ref().map(Library::playback);
+        let cache = self.cache.clone();
+        let slots = self.discovery_slots.clone();
+        let window = self.window.clone();
+        tokio::spawn(async move {
+            let result = async {
                 let album = if item.item_type == "album" {
                     item
                 } else if let Some(id) = item.album_id.clone() {
                     MusicReqSearchItem {
                         id,
                         title: item.album.clone(),
+                        duration_sec: 0,
+                        in_library: false,
                         item_type: "album".into(),
                         ..item
                     }
                 } else {
-                    let albums = self
-                        .relay
-                        .search(
-                            &self.relay_url,
-                            &format!("{} {}", item.artist, item.album),
-                            "album",
-                        )
-                        .await?;
-                    albums
+                    relay
+                        .search(&url, &format!("{} {}", item.artist, item.album), "album")
+                        .await?
                         .into_iter()
                         .find(|album| {
                             album.title.eq_ignore_ascii_case(&item.album)
@@ -321,24 +351,111 @@ impl Worker {
                         })
                         .ok_or("No se encontró el álbum en Music Request")?
                 };
-                let mut tracks = self.relay.album_tracks(&self.relay_url, &album.id).await?;
-                for track in &mut tracks {
-                    if track.cover_url.is_none() {
-                        track.cover_url = album.cover_url.clone();
-                    }
-                    if track.album_id.is_none() {
-                        track.album_id = Some(album.id.clone());
-                    }
+                let cover = album
+                    .cover_url
+                    .as_deref()
+                    .and_then(|uri| remote_cover_url(&url, uri));
+                if let (Some(cover), Some(provider)) = (cover, provider) {
+                    let relay = relay.clone();
+                    let title = album.title.clone();
+                    tokio::spawn(async move {
+                        let Ok(_permit) = slots.acquire().await else {
+                            return;
+                        };
+                        let Ok(image) = load_discovery_cover(
+                            &provider,
+                            &cache,
+                            &relay,
+                            DiscoveryCover::Remote(cover),
+                        )
+                        .await
+                        else {
+                            return;
+                        };
+                        let _ = window.upgrade_in_event_loop(move |ui| {
+                            if ui.get_request_album_open()
+                                && ui.get_request_album_ticket() == revision
+                                && ui.get_request_album_info().title.as_str() == title
+                            {
+                                ui.set_request_album_cover(to_slint_image(mask_cover(image, 12.0)));
+                            }
+                        });
+                    });
                 }
-                self.discovery_album = album.title;
-                self.discovery = tracks;
-                self.publish_discovery(if self.discovery.is_empty() {
-                    "El álbum no tiene pistas disponibles"
-                } else {
-                    ""
+                let tracks = relay.album_tracks(&url, &album.id).await.map(|mut tracks| {
+                    for track in &mut tracks {
+                        if track.cover_url.is_none() {
+                            track.cover_url = album.cover_url.clone();
+                        }
+                        if track.album.is_empty() {
+                            track.album = album.title.clone();
+                        }
+                        if track.album_id.is_none() {
+                            track.album_id = Some(album.id.clone());
+                        }
+                    }
+                    tracks
                 });
+                Ok((album, tracks))
             }
-            "download" => {
+            .await;
+            let _ = input.send(Input::RequestAlbumReady(revision, result));
+        });
+    }
+
+    pub(super) fn finish_request_album(
+        &mut self,
+        revision: i32,
+        result: Result<(MusicReqSearchItem, Result<Vec<MusicReqSearchItem>, String>), String>,
+    ) {
+        if revision != self.request_album_revision {
+            return;
+        }
+        let message = match result {
+            Ok((album, tracks)) => {
+                self.request_album = Some(album);
+                match tracks {
+                    Ok(tracks) => {
+                        self.request_album_tracks = tracks;
+                        if self.request_album_tracks.is_empty() {
+                            "No se encontraron pistas para este álbum".into()
+                        } else {
+                            String::new()
+                        }
+                    }
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        self.publish_request_album();
+        let available = self.request_album.is_some();
+        let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_request_album_available(available);
+            window.set_request_album_loading(false);
+            window.set_request_album_message(message.into());
+        });
+    }
+
+    pub(super) async fn request_result(&mut self, index: i32, action: &str) -> Result<(), String> {
+        let item = match action {
+            "download-album" => self.request_album.as_ref(),
+            "download-track" | "track-artist" => self.request_album_tracks.get(index as usize),
+            _ => self.discovery.get(index as usize),
+        }
+        .cloned()
+        .ok_or("El resultado ya no está disponible")?;
+        match action {
+            "artist" | "track-artist" => {
+                let query = item.artist.clone();
+                let _ = self.window.upgrade_in_event_loop(move |window| {
+                    window.set_request_query(query.into());
+                    window.set_request_albums(true);
+                });
+                self.find_requests(item.artist, true);
+            }
+            "album" => self.open_request_album(item, index),
+            "download" | "download-album" | "download-track" => {
                 if !self
                     .request_state(&item, &self.downloaded_keys())
                     .is_empty()
@@ -346,13 +463,18 @@ impl Worker {
                     return Ok(());
                 }
                 let key = Self::request_key(&item);
-                self.relay
+                self.pending_requests
+                    .retain(|_, started| started.elapsed() < Duration::from_secs(45));
+                self.pending_requests.insert(key.clone(), Instant::now());
+                self.refresh_discovery_status();
+                let result = self
+                    .relay
                     .request_download(
                         &self.relay_url,
                         &MusicReqRequestBody {
                             item_type: item.item_type,
-                            title: item.title.clone(),
-                            artist: item.artist.clone(),
+                            title: item.title,
+                            artist: item.artist,
                             album: item.album,
                             year: item.year,
                             duration_sec: item.duration_sec,
@@ -361,19 +483,18 @@ impl Worker {
                             replace_path: None,
                         },
                     )
-                    .await?;
-                self.pending_requests
-                    .retain(|_, started| started.elapsed() < Duration::from_secs(45));
-                self.pending_requests.insert(key, Instant::now());
-                let _ = self.window.upgrade_in_event_loop(move |window| {
-                    let rows = window.get_request_results();
-                    if let Some(mut row) = rows.row_data(index as usize) {
-                        if row.title.as_str() == item.title {
-                            row.state = "En cola".into();
-                            rows.set_row_data(index as usize, row);
+                    .await;
+                if let Err(error) = result {
+                    self.pending_requests.remove(&key);
+                    self.refresh_discovery_status();
+                    let message = error.clone();
+                    let _ = self.window.upgrade_in_event_loop(move |window| {
+                        if window.get_request_album_open() {
+                            window.set_request_album_message(message.into());
                         }
-                    }
-                });
+                    });
+                    return Err(error);
+                }
                 self.poll_requests();
             }
             _ => {}
@@ -414,7 +535,7 @@ impl Worker {
         &self,
         item: &MusicReqSearchItem,
         saved: &HashSet<(String, String, String)>,
-    ) -> &'static str {
+    ) -> String {
         if item.item_type == "track"
             && saved.contains(&(
                 item.title.trim().to_lowercase(),
@@ -422,17 +543,21 @@ impl Worker {
                 item.album.trim().to_lowercase(),
             ))
         {
-            return "Descargada";
+            return "Descargada".into();
         }
         if item.in_library {
-            return "En biblioteca";
+            return "En biblioteca".into();
         }
         self.home_requests
             .iter()
             .filter(|job| {
-                job.title.eq_ignore_ascii_case(&item.title)
+                job.item_type
+                    .as_ref()
+                    .is_none_or(|kind| kind == &item.item_type)
+                    && job.title.eq_ignore_ascii_case(&item.title)
                     && job.artist.eq_ignore_ascii_case(&item.artist)
             })
+            .filter(|job| job.status != "error")
             .min_by_key(|job| request_order(&job.status))
             .map_or_else(
                 || {
@@ -441,23 +566,24 @@ impl Worker {
                         .get(&Self::request_key(item))
                         .is_some_and(|started| started.elapsed() < Duration::from_secs(45))
                     {
-                        "En cola"
+                        "En cola".into()
                     } else {
-                        ""
+                        String::new()
                     }
                 },
                 |job| match job.status.as_str() {
-                    "done" => "En biblioteca",
-                    "queued" => "En cola",
-                    "downloading" => "Descargando",
-                    "searching" => "Buscando",
-                    "tagging" => "Preparando",
-                    _ => "",
+                    "done" => "En biblioteca".into(),
+                    "queued" => "En cola".into(),
+                    "downloading" => format!("{:.0}%", job.progress.clamp(0.0, 100.0)),
+                    "searching" => "Buscando".into(),
+                    "tagging" => "Preparando".into(),
+                    _ => String::new(),
                 },
             )
     }
 
     pub(super) fn refresh_discovery_status(&self) {
+        self.publish_request_album();
         if self.discovery.is_empty() {
             return;
         }
@@ -471,9 +597,55 @@ impl Worker {
             let rows = window.get_request_results();
             for (index, status) in statuses.into_iter().enumerate() {
                 if let Some(mut row) = rows.row_data(index) {
-                    if row.state.as_str() != status {
+                    if row.state.as_str() != status.as_str() {
                         row.state = status.into();
                         rows.set_row_data(index, row);
+                    }
+                }
+            }
+        });
+    }
+
+    fn publish_request_album(&self) {
+        let Some(album) = &self.request_album else {
+            return;
+        };
+        let saved = self.downloaded_keys();
+        let info = DiscoverItem {
+            title: album.title.as_str().into(),
+            subtitle: album.artist.as_str().into(),
+            detail: album
+                .year
+                .map(|year| year.to_string())
+                .unwrap_or_default()
+                .into(),
+            state: self.request_state(album, &saved).into(),
+            ..Default::default()
+        };
+        let tracks = self
+            .request_album_tracks
+            .iter()
+            .map(|track| DiscoverItem {
+                title: track.title.as_str().into(),
+                subtitle: track.artist.as_str().into(),
+                detail: if track.duration_sec > 0 {
+                    clock(f64::from(track.duration_sec)).into()
+                } else {
+                    "—".into()
+                },
+                state: self.request_state(track, &saved).into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_request_album_info(info);
+            let model = window.get_request_album_tracks();
+            if model.row_count() != tracks.len() {
+                window.set_request_album_tracks(ModelRc::new(VecModel::from(tracks)));
+            } else {
+                for (index, track) in tracks.into_iter().enumerate() {
+                    if model.row_data(index).as_ref() != Some(&track) {
+                        model.set_row_data(index, track);
                     }
                 }
             }
@@ -508,10 +680,9 @@ impl Worker {
             })
             .collect();
         let query = self.discovery_query.clone();
-        let album = self.discovery_album.clone();
         self.show_discovery(
             None,
-            Some((query, self.discovery_album_mode, album)),
+            Some((query, self.discovery_album_mode)),
             rows,
             covers,
             message.into(),
@@ -521,7 +692,7 @@ impl Worker {
     pub(super) fn show_discovery(
         &self,
         spotlight: Option<String>,
-        request: Option<(String, bool, String)>,
+        request: Option<(String, bool)>,
         rows: Vec<DiscoverItem>,
         covers: Vec<Option<DiscoveryCover>>,
         message: String,
@@ -546,13 +717,12 @@ impl Worker {
                 window.set_spotlight_rows(rows);
                 window.set_spotlight_art(art);
                 window.set_spotlight_message(message.into());
-            } else if let Some((query, albums, album)) = request {
+            } else if let Some((query, albums)) = request {
                 if window.get_request_query().as_str() != query
                     || window.get_request_albums() != albums
                 {
                     return;
                 }
-                window.set_request_album(album.into());
                 window.set_request_results(rows);
                 window.set_request_covers(art);
                 window.set_request_message(message.into());

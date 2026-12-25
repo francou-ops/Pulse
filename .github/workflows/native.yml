@@ -27,6 +27,8 @@ jobs:
           targets: aarch64-apple-darwin
       - name: Build optimized native binary
         run: cargo build --manifest-path native/Cargo.toml --target "$TARGET" --locked --release
+      - name: Check native playback and Plex format regressions
+        run: cargo test --manifest-path native/Cargo.toml --target "$TARGET" --locked --release regressions
       - name: Package native preview and verify dependencies
         run: |
           bash native/packaging/macos-preview.sh

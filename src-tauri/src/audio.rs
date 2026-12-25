@@ -117,6 +117,44 @@ impl AudioFile {
     }
 }
 
+// Native FLAC begins with its fixed-size STREAMINFO block. Read only that header.
+fn apply_flac_format(bytes: &AudioFile, song: Option<&mut Song>) {
+    let Some(song) = song else { return };
+    let mut header = [0u8; 42];
+    let mut reader = AudioReader { file: bytes.clone(), offset: 0 };
+    if reader.read_exact(&mut header).is_err() { return; }
+    let Some((rate, depth)) = flac_stream_info(&header) else { return };
+    song.suffix = Some("flac".into());
+    song.sampling_rate = Some(rate);
+    song.bit_depth = Some(depth);
+}
+
+fn flac_stream_info(header: &[u8; 42]) -> Option<(u32, u32)> {
+    if &header[..4] != b"fLaC" || header[4] & 0x7f != 0 || header[5..8] != [0, 0, 34] {
+        return None;
+    }
+    let rate = (u32::from(header[18]) << 12)
+        | (u32::from(header[19]) << 4) | (u32::from(header[20]) >> 4);
+    let depth = ((u32::from(header[20]) & 1) << 4) | (u32::from(header[21]) >> 4);
+    (rate > 0).then_some((rate, depth + 1))
+}
+
+#[cfg(test)]
+mod regressions {
+    use super::flac_stream_info;
+
+    #[test]
+    fn reads_sample_rate_and_depth_from_flac_stream_info() {
+        let mut header = [0; 42];
+        header[..8].copy_from_slice(b"fLaC\x80\x00\x00\x22");
+        let rate_and_depth = (44_100u32 << 12) | (1 << 9) | (15 << 4);
+        header[18..22].copy_from_slice(&rate_and_depth.to_be_bytes());
+        assert_eq!(flac_stream_info(&header), Some((44_100, 16)));
+        header[0] = b'X';
+        assert_eq!(flac_stream_info(&header), None);
+    }
+}
+
 struct AudioData {
     bytes: AudioFile,
     label: String,
@@ -332,6 +370,7 @@ impl AudioEngine {
                                 if ensure_sink(stream_pair, sink, st.volume).is_ok() {
                                     if let Some(s) = sink.as_ref() {
                                         if let Ok(decoder) = bytes.decoder() {
+                                            apply_flac_format(bytes, st.current_song.as_mut());
                                             if let Some(dur) = decoder.total_duration() {
                                                 st.duration_secs = dur.as_secs_f64();
                                             }
@@ -545,8 +584,10 @@ impl AudioEngine {
                                             }
                                         }
                                     }
-                                    AudioCommand::TogglePause => {
+                                    command @ (AudioCommand::TogglePause | AudioCommand::Resume) => {
+                                        if st.is_loading { continue; }
                                         if st.is_playing {
+                                            if matches!(command, AudioCommand::Resume) { continue; }
                                             if let Some(s) = sink.as_ref() {
                                                 s.pause();
                                             }
@@ -573,6 +614,11 @@ impl AudioEngine {
                                                 }
                                                 emit_state(&st);
                                             } else if !st.queue.is_empty() {
+                                                if st.error.is_none() && st.position_secs >= st.duration_secs {
+                                                    if let Some((id, bytes)) = current_bytes.take() {
+                                                        prefetched = Some((id, AudioData { bytes, label: st.quality_label.clone() }));
+                                                    }
+                                                }
                                                 start_loading_current(
                                                     &mut st, &client, &quality, &mut load_generation,
                                                     &fetch_tx, &mut prefetched, &mut sink, &mut stream_pair,
@@ -594,26 +640,6 @@ impl AudioEngine {
                                             st.position_secs = track_start_offset;
                                             media.update_playback(false, st.position_secs);
                                             emit_state(&st);
-                                        }
-                                    }
-                                    AudioCommand::Resume => {
-                                        if !st.is_playing {
-                                            if let Some(s) = sink.as_ref() {
-                                                s.play();
-                                                track_play_instant = Some(Instant::now());
-                                                st.is_playing = true;
-                                                media.update_playback(true, st.position_secs);
-                                                if scrobble_enabled {
-                                                    if let (Some(c), Some(ref song)) = (client.clone(), &st.current_song) {
-                                                        let sid = song.id.clone();
-                                                        last_now_playing = Instant::now();
-                                                        rt.spawn(async move {
-                                                            let _ = c.scrobble(&sid, false).await;
-                                                        });
-                                                    }
-                                                }
-                                                emit_state(&st);
-                                            }
                                         }
                                     }
                                     AudioCommand::Next => {
@@ -858,6 +884,7 @@ impl AudioEngine {
                                         if let Some(s) = sink.as_ref() {
                                             match bytes.decoder() {
                                                 Ok(mut decoder) => {
+                                                    apply_flac_format(&bytes, st.current_song.as_mut());
                                                     if let Some(dur) = decoder.total_duration() {
                                                         st.duration_secs = dur.as_secs_f64();
                                                     }
@@ -979,11 +1006,11 @@ impl AudioEngine {
                                         .and_then(|(_, audio)| audio.transfer.as_ref())
                                         .and_then(|transfer| transfer.state.lock().ok())
                                         .and_then(|state| state.result.as_ref().and_then(|result| result.as_ref().err()).cloned());
-                                    let expected = st.current_song.as_ref().map_or(0.0, |song| f64::from(song.duration));
                                     if let Some(error) = transfer_error.or_else(|| {
-                                        (st.duration_secs.max(expected) > pos + 4.0)
+                                        (st.duration_secs > pos + 4.0)
                                             .then(|| "La pista se interrumpió antes de terminar".to_owned())
                                     }) {
+                                        sink = None;
                                         st.is_playing = false;
                                         track_start_offset = pos;
                                         track_play_instant = None;
@@ -1004,7 +1031,9 @@ impl AudioEngine {
                                         spawn_prefetch(&st, &client, &quality, &mut pending_prefetch, &rt);
                                     } else {
                                         st.is_playing = false;
+                                        sink = None;
                                         st.position_secs = st.duration_secs;
+                                        track_start_offset = st.duration_secs;
                                         track_play_instant = None;
                                         media.update_playback(false, st.position_secs);
                                         emit_state(&st);
