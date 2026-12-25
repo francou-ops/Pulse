@@ -143,7 +143,7 @@ impl MusicReqClient {
             .map_err(|_| "URL de Music Request inválida")?;
         url.path_segments_mut().map_err(|_| "URL de Music Request inválida")?
             .push(album_id).push("tracks");
-        let req = self.http.get(&url);
+        let req = self.http.get(url);
         let resp = self
             .apply_auth(req, &base_url)
             .send()

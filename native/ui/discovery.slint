@@ -89,6 +89,8 @@ export component RequestPage inherits Rectangle {
     callback configure();
     callback job-action(string, string);
 
+    changed query => { if (self.enabled) { debounce.restart(); } }
+    function submit() { debounce.stop(); root.search(root.query, root.albums); }
     debounce := Timer { running: false; interval: 300ms; triggered => { self.stop(); root.search(root.query, root.albums); } }
     scroll := ScrollView {
         width: parent.width; height: parent.height;
@@ -110,13 +112,12 @@ export component RequestPage inherits Rectangle {
             }
             if root.enabled: HorizontalLayout {
                 height: 34px; spacing: 8px; alignment: start;
-                Pill { label: "Canciones"; width: 104px; height: 32px; selected: !root.albums; activate => { root.albums = false; debounce.stop(); root.search(root.query, false); } }
-                Pill { label: "Álbumes"; width: 96px; height: 32px; selected: root.albums; activate => { root.albums = true; debounce.stop(); root.search(root.query, true); } }
+                Pill { label: "Canciones"; width: 104px; height: 32px; selected: !root.albums; activate => { root.albums = false; root.submit(); } }
+                Pill { label: "Álbumes"; width: 96px; height: 32px; selected: root.albums; activate => { root.albums = true; root.submit(); } }
             }
             if root.enabled: SearchField {
                 height: 44px; placeholder: root.albums ? "Buscar álbum o artista" : "Buscar canción o artista"; query <=> root.query;
-                edited => { debounce.restart(); }
-                accepted => { debounce.stop(); root.search(root.query, root.albums); }
+                accepted => { root.submit(); }
             }
             if root.album != "": HorizontalLayout {
                 height: 34px; spacing: 10px;
