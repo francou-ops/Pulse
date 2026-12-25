@@ -35,6 +35,7 @@ export component PulseWindow inherits Window {
     in property <string> settings-message;
     in property <bool> settings-failed;
     in property <bool> settings-busy;
+    private property <int> settings-tab;
     in-out property <bool> connection-open;
     in property <bool> plex-waiting;
     in property <[string]> plex-choices;
@@ -180,6 +181,8 @@ export component PulseWindow inherits Window {
     }
 
     in-out property <bool> spotlight-open;
+    changed spotlight-open => { if (!self.spotlight-open && self.connected) { shortcuts.focus(); } }
+    changed connected => { if (self.connected) { shortcuts.focus(); } }
     in-out property <string> spotlight-query;
     in-out property <[QueueRow]> spotlight-rows;
     in-out property <string> spotlight-message;
@@ -324,7 +327,7 @@ export component PulseWindow inherits Window {
                             MenuItem {
                                 label: "Ajustes"; icon: @image-url("icons/Settings.svg"); tint: #ffffff8c;
                                 expanded: root.sidebar-open; selected: root.navigation-section == "Ajustes";
-                                activate => { root.browse("Ajustes"); }
+                                activate => { root.settings-tab = 0; root.browse("Ajustes"); }
                             }
                         }
                     }
@@ -382,7 +385,7 @@ export component PulseWindow inherits Window {
                             }
                             if root.playlists-screen: IconButton {
                                 x: parent.width - 34px; y: 4px; icon: @image-url("icons/Settings.svg");
-                                label: "Ajustes"; activate => { root.browse("Ajustes"); }
+                                label: "Ajustes"; activate => { root.settings-tab = 0; root.browse("Ajustes"); }
                             }
                             if root.screen-title == "Solicitudes": Pill {
                                 x: parent.width - self.width; y: 5px;
@@ -403,7 +406,7 @@ export component PulseWindow inherits Window {
                             text: "Aún no hay playlists"; color: #ffffff73; font-size: 14px;
                         }
                         if root.screen-title == "Ajustes": SettingsPage {
-                            accent: root.theme-accent; version: root.app-version;
+                            accent: root.theme-accent; version: root.app-version; initial-tab: root.settings-tab;
                             server-label: root.server-label; server-url: root.server-url; server-user: root.server-user;
                             transcoding: root.transcoding; streaming-quality: root.streaming-quality;
                             download-quality: root.download-quality; prefer-offline: root.prefer-offline;
@@ -424,7 +427,7 @@ export component PulseWindow inherits Window {
                             Text { text: "Conecta Music Request para pedir canciones."; color: #ffffff9c; font-size: 14px; }
                             HorizontalLayout {
                                 alignment: start;
-                                Pill { height: 36px; label: "Configurar Music Request"; selected: true; activate => { root.browse("Ajustes"); } }
+                                Pill { height: 36px; label: "Configurar Music Request"; selected: true; activate => { root.settings-tab = 1; root.browse("Ajustes"); } }
                             }
                         }
                         if root.screen-title == "Pistas": HorizontalLayout {
@@ -1142,7 +1145,7 @@ export component PulseWindow inherits Window {
                     padding: 14px; spacing: 8px;
                     LineEdit {
                         height: 38px; placeholder-text: "Busca canciones"; text <=> root.spotlight-query;
-                        init => { root.spotlight-query = ""; root.spotlight-message = ""; self.focus(); }
+                        init => { root.spotlight-query = ""; root.spotlight-message = ""; root.spotlight-rows = []; self.focus(); }
                         edited => {
                             palette.selected-row = 0;
                             root.spotlight-message = self.text == "" ? "" : "Buscando…";

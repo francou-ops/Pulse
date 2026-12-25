@@ -111,7 +111,8 @@ export component SettingsPage inherits Rectangle {
     in property <bool> failed;
     in property <string> cache-size;
     in property <string> cache-items;
-    private property <int> tab;
+    in property <int> initial-tab;
+    private property <int> tab: initial-tab;
     private property <bool> compact: content-scroll.visible-width < 510px;
     private property <bool> confirm-clear;
     private property <bool> confirm-logout;
