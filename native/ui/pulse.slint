@@ -4,6 +4,7 @@ import "fonts/Inter-SemiBold.ttf";
 import "fonts/Inter-Bold.ttf";
 import { Button, CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { SettingsPage } from "settings.slint";
+import { ConnectPanel } from "connect.slint";
 import { IconButton, Cover, AlbumCard, MenuItem, RangeBar, Pill, QualityOption, TrackRow, ActivityCard,
     LibraryRow, RequestPreview, PlaylistOption } from "widgets.slint";
 export { LibraryRow, RequestPreview, PlaylistOption }
@@ -34,6 +35,13 @@ export component PulseWindow inherits Window {
     in property <string> settings-message;
     in property <bool> settings-failed;
     in property <bool> settings-busy;
+    in-out property <bool> connection-open;
+    in property <bool> plex-waiting;
+    in property <[string]> plex-choices;
+    in property <string> connection-message;
+    callback start-plex();
+    callback cancel-plex();
+    callback pick-plex(int);
     in property <bool> scrobble: true;
     in property <bool> relay-key-saved;
     in property <string> cache-size: "Calculando…";
@@ -75,6 +83,7 @@ export component PulseWindow inherits Window {
     in property <int> active-lyric: -1;
     in property <image> large-artwork;
     in property <string> now-id;
+    in property <string> now-cover;
     in property <float> duration-seconds;
     in property <bool> can-seek;
     in property <[QueueRow]> queue-rows;
@@ -127,6 +136,8 @@ export component PulseWindow inherits Window {
     in property <int> repeat-mode;
     in property <float> volume: 0.8;
     in property <color> accent: #a855f7;
+    private property <color> theme-accent: accent;
+    animate theme-accent { duration: 230ms; easing: ease-out; }
     private property <bool> sidebar-open: true;
     private property <float> unmuted-volume: 0.8;
     changed columns => { root.reflow-grid(); }
@@ -173,29 +184,16 @@ export component PulseWindow inherits Window {
             y: 0; height: 44px;
             pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { root.drag-window(); } }
         }
-        VerticalLayout {
-            alignment: center;
-            HorizontalLayout {
-                alignment: center;
-                VerticalLayout {
-                    width: 366px;
-                    spacing: 10px;
-                    Text { text: "Pulse"; color: #faf7ff; font-size: 34px; font-weight: 700; }
-                    Text { text: "Conecta tu biblioteca musical"; color: #b1aabd; }
-                    Button { text: plex ? "Proveedor · Plex" : "Proveedor · Navidrome"; clicked => { plex = !plex; } }
-                    server := LineEdit { placeholder-text: plex ? "https://servidor:32400" : "https://servidor:4533"; }
-                    user := LineEdit { placeholder-text: "Usuario"; }
-                    credential := LineEdit { placeholder-text: plex ? "Token de Plex" : "Contraseña"; input-type: password; }
-                    Button {
-                        text: busy ? "Conectando…" : "Conectar";
-                        enabled: !busy;
-                        clicked => { root.connect(server.text, user.text, credential.text, plex); }
-                    }
-                    Text { text: root.status; color: #dca8c1; wrap: word-wrap; }
-                }
-            }
+        ConnectPanel {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 472px; height: 404px;
+            busy: root.busy; plex-waiting: root.plex-waiting; servers: root.plex-choices;
+            message: root.connection-message;
+            connect(url, user, credential, plex) => { root.connect(url, user, credential, plex); }
+            start-plex => { root.start-plex(); }
+            cancel-plex => { root.cancel-plex(); }
+            choose-plex(index) => { root.pick-plex(index); }
         }
-        private property <bool> plex;
     }
 
     if connected: VerticalLayout {
@@ -242,7 +240,7 @@ export component PulseWindow inherits Window {
                                 visible: root.sidebar-open;
                                 x: 36px; width: max(1px, parent.width - 48px); height: parent.height;
                                 vertical-alignment: center; font-size: 12px; color: #ffffff;
-                                selection-background-color: root.accent;
+                                selection-background-color: root.theme-accent;
                                 accepted => { root.search(self.text); }
                             }
                         }
@@ -267,7 +265,7 @@ export component PulseWindow inherits Window {
                                 color: #ffffff73; font-size: 11px; font-weight: 600;
                             }
                             MenuItem {
-                                label: item.name; icon: item.icon; tint: root.accent; expanded: root.sidebar-open;
+                                label: item.name; icon: item.icon; tint: root.theme-accent; expanded: root.sidebar-open;
                                 selected: root.navigation-section == item.action;
                                 activate => { root.browse(item.action); }
                             }
@@ -304,7 +302,7 @@ export component PulseWindow inherits Window {
                 horizontal-stretch: 1; clip: true;
                 Image {
                     x: 0; y: 0; width: parent.width; height: 340px;
-                    source: root.glow-mask; image-fit: fill; colorize: root.accent;
+                    source: root.glow-mask; image-fit: fill; colorize: root.theme-accent;
                     animate colorize { duration: 700ms; }
                 }
                 VerticalLayout {
@@ -372,7 +370,7 @@ export component PulseWindow inherits Window {
                             text: "Aún no hay playlists"; color: #ffffff73; font-size: 14px;
                         }
                         if root.screen-title == "Ajustes": SettingsPage {
-                            accent: root.accent; version: root.app-version;
+                            accent: root.theme-accent; version: root.app-version;
                             server-label: root.server-label; server-url: root.server-url; server-user: root.server-user;
                             transcoding: root.transcoding; streaming-quality: root.streaming-quality;
                             download-quality: root.download-quality; prefer-offline: root.prefer-offline;
@@ -383,7 +381,10 @@ export component PulseWindow inherits Window {
                             choose-quality(index, download) => { root.select-quality(index, false, download); }
                             set-preference(name, value) => { root.settings-preference(name, value); }
                             save-relay(url, key) => { root.save-relay(url, key); }
-                            action(name) => { root.settings-action(name); }
+                            action(name) => {
+                                if (name == "connect-server") { root.queue-open = false; root.cancel-plex(); root.connection-open = true; }
+                                else { root.settings-action(name); }
+                            }
                         }
                         if root.screen-title == "Solicitudes" && root.request-enabled: LineEdit {
                             height: 36px; placeholder-text: "Buscar una canción para solicitar";
@@ -445,7 +446,7 @@ export component PulseWindow inherits Window {
                             spacing: 12px; alignment: start;
                             HorizontalLayout {
                                 height: 40px; alignment: start; spacing: 10px;
-                                Image { width: 24px; height: 24px; source: @image-url("icons/Download.svg"); colorize: #fb7185; }
+                                Image { width: 24px; height: 24px; source: @image-url("icons/Download.svg"); colorize: root.theme-accent; }
                                 Text { text: "Descargas"; color: #ffffff; font-size: 24px; font-weight: 700; }
                             }
                             HorizontalLayout {
@@ -472,7 +473,7 @@ export component PulseWindow inherits Window {
                                         spacing: 8px; height: 58px;
                                         for index in (root.transcoding ? 4 : 1): QualityOption {
                                             label: index == 0 ? "Original (FLAC)" : Formats.names[index];
-                                            detail: Formats.offline[index]; bordered: true; accent: #f43f5e;
+                                            detail: Formats.offline[index]; bordered: true; accent: root.theme-accent;
                                             active: index == (root.transcoding ? root.download-quality : 0);
                                             horizontal-stretch: 1;
                                             activate => { if (root.transcoding) { root.select-quality(index, false, true); } }
@@ -584,11 +585,11 @@ export component PulseWindow inherits Window {
                                                         }
                                                     }
                                                     if stack-front.has-item: Text {
-                                                        text: stack-front.job.status; color: stack-front.job.failed ? #fda4af : root.accent; font-size: 12px;
+                                                        text: stack-front.job.status; color: stack-front.job.failed ? #fda4af : root.theme-accent; font-size: 12px;
                                                     }
                                                     if stack-front.has-item && stack-front.job.progress >= 0: Rectangle {
                                                         height: 6px; border-radius: 3px; background: #ffffff26;
-                                                        Rectangle { x: 0; width: parent.width * stack-front.job.progress; height: 6px; border-radius: 3px; background: root.accent; }
+                                                        Rectangle { x: 0; width: parent.width * stack-front.job.progress; height: 6px; border-radius: 3px; background: root.theme-accent; }
                                                     }
                                                 }
                                                 TouchArea { mouse-cursor: pointer; clicked => { root.activity-open = true; } }
@@ -630,7 +631,7 @@ export component PulseWindow inherits Window {
                             for row[position] in root.entries: TrackRow {
                                 entry: row; artwork: root.cover-tiles[position]; generation: root.view-id; index: position;
                                 current: root.now-id != "" && row.song-id == root.now-id; playing: root.playing;
-                                accent: root.accent; from-downloads: root.screen-title == "Descargas";
+                                accent: root.theme-accent; from-downloads: root.screen-title == "Descargas";
                                 playlist-writes: root.transcoding; playlists: root.playlist-options;
                                 request-cover => { root.load-cover(self.generation, self.index); }
                                 play => { root.open-row(self.generation, self.index, root.stream-only, true); }
@@ -688,7 +689,7 @@ export component PulseWindow inherits Window {
                             background: quality-hit.has-hover ? #ffffff1f : #ffffff0f;
                             HorizontalLayout {
                                 padding-left: 6px; padding-right: 6px; spacing: 4px;
-                                Text { text: root.quality-label; color: root.accent; font-size: 9.5px; font-weight: 600; letter-spacing: 0.24px; vertical-alignment: center; }
+                                Text { text: root.quality-label; color: root.theme-accent; font-size: 9.5px; font-weight: 600; letter-spacing: 0.24px; vertical-alignment: center; }
                                 if root.quality-detail != "": Text { text: root.quality-detail; color: #ffffff8c; font-size: 9.5px; font-weight: 500; vertical-alignment: center; }
                             }
                             quality-hit := TouchArea {
@@ -708,7 +709,7 @@ export component PulseWindow inherits Window {
                                         padding: 8px; spacing: 4px; alignment: start;
                                         Text { text: "CALIDAD DE AUDIO"; color: #ffffff73; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; height: 20px; }
                                         for index in (root.transcoding ? 4 : 1): QualityOption {
-                                            height: 40px; label: Formats.names[index]; detail: Formats.playback[index]; accent: root.accent;
+                                            height: 40px; label: Formats.names[index]; detail: Formats.playback[index]; accent: root.theme-accent;
                                             active: index == (root.transcoding ? root.streaming-quality : 0);
                                             activate => { root.select-quality(index, root.apply-quality-now, false); quality-menu.close(); }
                                         }
@@ -730,7 +731,7 @@ export component PulseWindow inherits Window {
                     x: parent.width - 28px; y: 26px;
                     label: root.favorite ? "Quitar de favoritos" : "Favorito";
                     icon: root.favorite ? @image-url("icons/HeartFilled.svg") : @image-url("icons/Heart.svg");
-                    tint: root.favorite ? #f472b6 : #ffffff59; activate => { root.toggle-favorite(); }
+                    tint: root.favorite ? root.theme-accent : #ffffff59; activate => { root.toggle-favorite(); }
                 }
             }
             Rectangle {
@@ -738,14 +739,14 @@ export component PulseWindow inherits Window {
                 width: parent.controls-width; height: parent.height;
                 HorizontalLayout {
                     x: 0; y: 12px; height: 36px; alignment: center; spacing: 16px;
-                    IconButton { width: 15px; height: 36px; icon-size: 15px; label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg"); tint: root.shuffle ? root.accent : #ffffff66; activate => { root.toggle-shuffle(); } }
+                    IconButton { width: 15px; height: 36px; icon-size: 15px; label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg"); tint: root.shuffle ? root.theme-accent : #ffffff66; activate => { root.toggle-shuffle(); } }
                     IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Anterior"; enabled: root.has-song; icon: @image-url("icons/SkipBack.svg"); activate => { root.previous(); } }
                     IconButton { prominent: true; enabled: root.has-song; label: root.playing ? "Pausar" : "Reproducir"; icon: root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg"); activate => { root.toggle(); } }
                     IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Siguiente"; enabled: root.has-song; icon: @image-url("icons/SkipForward.svg"); activate => { root.next(); } }
                     IconButton {
                         width: 15px; height: 36px; icon-size: 15px; label: "Repetir";
                         icon: root.repeat-mode == 2 ? @image-url("icons/Repeat1.svg") : @image-url("icons/Repeat.svg");
-                        tint: root.repeat-mode == 0 ? #ffffff66 : root.accent; activate => { root.cycle-repeat(); }
+                        tint: root.repeat-mode == 0 ? #ffffff66 : root.theme-accent; activate => { root.cycle-repeat(); }
                     }
                 }
                 Rectangle {
@@ -759,7 +760,7 @@ export component PulseWindow inherits Window {
                     seek-bar := RangeBar {
                         x: 46px; width: parent.width - 92px;
                         label: "Progreso de reproducción"; enabled: root.can-seek;
-                        value: root.progress; tint: root.accent; scrubbing: true; commit(value) => { root.seek(value); }
+                        value: root.progress; tint: root.theme-accent; scrubbing: true; commit(value) => { root.seek(value); }
                     }
                     Text {
                         x: parent.width - 36px; width: 36px; height: parent.height;
@@ -772,12 +773,12 @@ export component PulseWindow inherits Window {
                 HorizontalLayout {
                     alignment: end; spacing: 8px;
                     IconButton {
-                        label: "Letras"; enabled: root.has-song; tint: root.lyrics-open ? root.accent : #ffffff73;
+                        label: "Letras"; enabled: root.has-song; tint: root.lyrics-open ? root.theme-accent : #ffffff73;
                         icon: @image-url("icons/Mic2.svg");
                         activate => { root.lyrics-open = !root.lyrics-open; root.queue-open = false; }
                     }
                     IconButton {
-                        label: "Cola de reproducción"; tint: root.queue-open ? root.accent : #ffffff73;
+                        label: "Cola de reproducción"; tint: root.queue-open ? root.theme-accent : #ffffff73;
                         icon: @image-url("icons/ListMusic.svg"); activate => { root.queue-open = !root.queue-open; }
                     }
                     IconButton { label: "Similares"; enabled: root.has-song; tint: #ffffff73; icon: @image-url("icons/AudioLines.svg"); activate => { root.similar(); } }
@@ -807,11 +808,40 @@ export component PulseWindow inherits Window {
             }
         }
     }
+    function close-connection() {
+        if (!root.busy) {
+            root.connection-open = false;
+            root.cancel-plex();
+        }
+    }
+
+    if root.connected && root.connection-open: Rectangle {
+        x: 0; y: root.macos-overlay ? 38px : 0px;
+        width: root.width; height: root.height - self.y;
+        background: #000000a6;
+        TouchArea { clicked => { root.close-connection(); } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.close-connection(); return accept; } return reject; }
+        }
+        ConnectPanel {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 472px; height: 404px;
+            busy: root.busy; plex-waiting: root.plex-waiting; servers: root.plex-choices;
+            message: root.connection-message;
+            connect(url, user, credential, plex) => { root.connect(url, user, credential, plex); }
+            start-plex => { root.start-plex(); }
+            cancel-plex => { root.cancel-plex(); }
+            choose-plex(index) => { root.pick-plex(index); }
+            overlay: true; close => { root.close-connection(); }
+        }
+    }
+
     if root.connected && root.lyrics-open: Rectangle {
         x: 0; y: root.macos-overlay ? 38px : 0px;
         width: root.width; height: root.height - self.y - 80px;
         background: #0b0b0f;
-        Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.glow-mask; colorize: root.accent; image-fit: fill; }
+        Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.glow-mask; colorize: root.theme-accent; image-fit: fill; }
         TouchArea { }
         IconButton {
             x: parent.width - 48px; y: 14px; label: "Cerrar letras";
@@ -838,31 +868,29 @@ export component PulseWindow inherits Window {
         Rectangle {
             x: 88px + min(340px, (parent.width - 120px) * 0.4); y: 52px;
             width: parent.width - self.x - 40px; height: parent.height - 80px;
-            property <bool> following: true;
             property <int> active-line: root.active-lyric;
             changed active-line => {
                 if (self.active-line < 0) {
+                    follow-state.reset();
                     lyrics-scroll.viewport-y = 0px;
-                    self.following = true;
                 }
             }
             lyrics-scroll := ScrollView {
                 width: parent.width; height: parent.height;
                 viewport-height: max(self.visible-height, lines-layout.preferred-height);
                 horizontal-scrollbar-policy: always-off;
-                scrolled => { parent.following = false; }
+                mouse-drag-pan-enabled: true;
+                scrolled => { follow-state.browse(); }
                 lines-layout := VerticalLayout {
                     y: 0; width: lyrics-scroll.visible-width; height: self.preferred-height;
                     alignment: start; spacing: 10px;
                     if root.lyrics-lines.length > 0: Rectangle { height: lyrics-scroll.visible-height / 2 - 30px; }
                     for line[index] in root.lyrics-lines: Rectangle {
                         property <bool> selected: root.active-lyric == index;
-                        init => { if (self.selected) { follow-state.center(self.y + self.height / 2); } }
-                        changed selected => {
-                            if (self.selected) {
-                                follow-state.center(self.y + self.height / 2);
-                            }
-                        }
+                        property <length> center-y: self.y + self.height / 2;
+                        init => { if (self.selected) { follow-state.track(self.center-y); } }
+                        changed selected => { if (self.selected) { follow-state.track(self.center-y); } }
+                        changed center-y => { if (self.selected) { follow-state.track(self.center-y); } }
                         min-height: lyric-text.preferred-height + 12px;
                         lyric-text := Text {
                             y: 6px; width: parent.width; wrap: word-wrap;
@@ -871,9 +899,10 @@ export component PulseWindow inherits Window {
                             animate color { duration: 160ms; }
                         }
                         line-hit := TouchArea {
+                            enabled: root.can-seek;
                             mouse-cursor: pointer;
-                            clicked => { follow-state.following = true; root.seek-seconds(line.time); }
-                            scroll-event(event) => { follow-state.following = false; return reject; }
+                            clicked => { follow-state.resume-at(parent.center-y); root.seek-seconds(line.time); }
+                            scroll-event(event) => { follow-state.browse(); return reject; }
                         }
                     }
                     if root.lyrics-lines.length > 0: Rectangle { height: lyrics-scroll.visible-height / 2 - 30px; }
@@ -884,23 +913,62 @@ export component PulseWindow inherits Window {
                     }
                 }
             }
-            if !follow-state.following && root.lyrics-lines.length > 0: Pill {
-                x: (parent.width - self.width) / 2; y: parent.height - 32px;
-                label: "Volver a la letra actual"; selected: true;
-                activate => {
-                    follow-state.following = true;
-                    follow-state.center(follow-state.line-center);
-                }
-            }
             follow-state := Rectangle {
                 width: 0; height: 0;
-                in-out property <bool> following <=> parent.following;
-                property <length> line-center;
-                function center(position: length) {
+                private property <bool> following: true;
+                private property <length> line-center;
+                private property <length> target;
+                settle := Timer {
+                    interval: 260ms; running: false;
+                    triggered => { self.stop(); follow-state.follow-if-centered(); }
+                }
+                advance := Timer {
+                    interval: 16ms; running: false;
+                    triggered => {
+                        let difference = follow-state.target - lyrics-scroll.viewport-y;
+                        if (abs(difference) < 0.5px) {
+                            lyrics-scroll.viewport-y = follow-state.target;
+                            self.stop();
+                        } else {
+                            lyrics-scroll.viewport-y += difference * 0.24;
+                        }
+                    }
+                }
+                public function reset() {
+                    advance.stop(); settle.stop(); self.following = true; self.line-center = 0px;
+                }
+                public function browse() {
+                    if (root.active-lyric >= 0) {
+                        self.following = false;
+                        advance.stop();
+                        settle.restart();
+                    }
+                }
+                public function follow-if-centered() {
+                    let center = -lyrics-scroll.viewport-y + lyrics-scroll.visible-height / 2;
+                    if (!self.following && root.active-lyric >= 0 &&
+                        abs(self.line-center - center) <= lyrics-scroll.visible-height * 0.16) {
+                        self.following = true;
+                    }
+                }
+                public function track(position: length) {
                     self.line-center = position;
                     if (self.following) {
-                        lyrics-scroll.viewport-y = clamp(lyrics-scroll.visible-height / 2 - position,
-                            min(0px, lyrics-scroll.visible-height - lyrics-scroll.viewport-height), 0px);
+                        self.resume-at(position);
+                    } else if (!settle.running) {
+                        // Resume on the next line if the current one is already centered.
+                        self.follow-if-centered();
+                    }
+                }
+                public function resume-at(position: length) {
+                    self.following = true;
+                    settle.stop();
+                    self.target = clamp(lyrics-scroll.visible-height / 2 - position,
+                        min(0px, lyrics-scroll.visible-height - lyrics-scroll.viewport-height), 0px);
+                    if (abs(self.target - lyrics-scroll.viewport-y) >= 0.5px) {
+                        advance.start();
+                    } else {
+                        advance.stop();
                     }
                 }
             }
@@ -924,7 +992,7 @@ export component PulseWindow inherits Window {
                     height: 46px; border-radius: 8px; background: queue-hit.has-hover || index == root.queue-index ? #ffffff12 : transparent;
                     VerticalLayout {
                         padding-left: 8px; padding-right: 8px; alignment: center;
-                        Text { text: row.title; color: index == root.queue-index ? root.accent : #ffffff; font-size: 13px; overflow: elide; }
+                        Text { text: row.title; color: index == root.queue-index ? root.theme-accent : #ffffff; font-size: 13px; overflow: elide; }
                         Text { text: row.artist; color: #ffffff80; font-size: 12px; overflow: elide; }
                     }
                     queue-hit := TouchArea { mouse-cursor: pointer; clicked => { root.play-queue-index(index); } }
@@ -977,16 +1045,16 @@ export component PulseWindow inherits Window {
                         job: { title: root.local-title, artist: root.local-artist,
                             status: root.local-progress < 0 ? "Descargando" : "Descargando · \{round(root.local-progress * 100)}%",
                             id: "", detail: "", active: true, failed: false, progress: root.local-progress };
-                        accent: root.accent; expandable: false;
+                        accent: root.theme-accent; expandable: false;
                     }
                     for item in root.local-jobs: VerticalLayout {
                         if root.activity-filter != 2 && item.id != root.local-id: ActivityCard {
-                            job: item; accent: root.accent; expandable: false;
+                            job: item; accent: root.theme-accent; expandable: false;
                         }
                     }
                     for item in root.activity-jobs: VerticalLayout {
                         if root.activity-filter == 0 || (item.active ? root.activity-filter == 1 : root.activity-filter == 2): ActivityCard {
-                            job: item; accent: root.accent;
+                            job: item; accent: root.theme-accent;
                             action(id, action) => { root.request-action(id, action); }
                         }
                     }

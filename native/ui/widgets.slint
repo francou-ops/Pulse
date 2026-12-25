@@ -298,7 +298,7 @@ export component TrackRow inherits Rectangle {
     heart := IconButton {
         x: parent.width - 138px; y: 13px;
         icon: root.entry.starred ? @image-url("icons/HeartFilled.svg") : @image-url("icons/Heart.svg");
-        tint: root.entry.starred ? #f472b6 : #ffffff59;
+        tint: root.entry.starred ? root.accent : #ffffff59;
         label: root.entry.starred ? "Quitar de favoritos" : "Añadir a favoritos";
         visible: root.entry.starred || root.hovered;
         activate => { root.action("star"); }

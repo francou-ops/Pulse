@@ -139,6 +139,7 @@ pub enum AudioCommand {
     Next,
     Prev,
     Seek(f64),
+    SeekLyric { song_id: String, seconds: f64 },
     SetVolume(f32),
     SetShuffle(bool),
     SetRepeat(RepeatMode),
@@ -673,7 +674,20 @@ impl AudioEngine {
                                             );
                                         }
                                     }
-                                    AudioCommand::Seek(target) => {
+                                    command @ (AudioCommand::Seek(_) | AudioCommand::SeekLyric { .. }) => {
+                                        let (target, restart_finished) = match command {
+                                            AudioCommand::Seek(target) => (target, false),
+                                            AudioCommand::SeekLyric { song_id, seconds } => {
+                                                if st.current_song.as_ref().is_none_or(|song| song.id != song_id) {
+                                                    continue;
+                                                }
+                                                let finished = !st.is_playing
+                                                    && st.duration_secs > 0.0
+                                                    && st.position_secs >= st.duration_secs;
+                                                (seconds, finished)
+                                            }
+                                            _ => unreachable!(),
+                                        };
                                         if !target.is_finite() || st.is_loading { continue; }
                                         let clamped = if st.duration_secs > 0.0 {
                                             target.clamp(0.0, (st.duration_secs - 0.2).max(0.0))
@@ -691,6 +705,12 @@ impl AudioEngine {
 
                                         if live_seek_ok {
                                             track_start_offset = clamped;
+                                            if restart_finished {
+                                                if let Some(sink) = sink.as_ref() {
+                                                    sink.play();
+                                                }
+                                                st.is_playing = true;
+                                            }
                                             if st.is_playing {
                                                 track_play_instant = Some(Instant::now());
                                             }
@@ -699,7 +719,7 @@ impl AudioEngine {
                                             emit_state(&st);
                                         } else if let Some((_, ref bytes)) = current_bytes {
                                             // 2) Recreate decoder and seek with fallback to skip_duration
-                                            let was_playing = st.is_playing;
+                                            let should_play = st.is_playing || restart_finished;
                                             if let Some(s) = sink.as_ref() {
                                                 s.stop();
                                             }
@@ -712,7 +732,7 @@ impl AudioEngine {
                                                         } else {
                                                             s.append(decoder.skip_duration(target_dur));
                                                         }
-                                                        if was_playing {
+                                                        if should_play {
                                                             s.play();
                                                             track_play_instant = Some(Instant::now());
                                                         } else {
@@ -721,7 +741,8 @@ impl AudioEngine {
                                                         }
                                                         track_start_offset = clamped;
                                                         st.position_secs = clamped;
-                                                        media.update_playback(was_playing, clamped);
+                                                        st.is_playing = should_play;
+                                                        media.update_playback(should_play, clamped);
                                                         emit_state(&st);
                                                     }
                                                 }

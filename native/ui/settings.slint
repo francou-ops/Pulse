@@ -243,7 +243,8 @@ export component SettingsPage inherits Rectangle {
                             }
                             HorizontalLayout {
                                 spacing: 8px; alignment: start; height: 36px;
-                                Action { label: "Comprobar conexión"; enabled: !root.busy; activate => { root.action("check-server"); } }
+                                if !root.confirm-logout: Action { label: "Cambiar servidor"; enabled: !root.busy; activate => { root.action("connect-server"); } }
+                                if !root.confirm-logout: Action { label: "Comprobar conexión"; enabled: !root.busy; activate => { root.action("check-server"); } }
                                 if root.confirm-logout: Action { label: "Cancelar"; activate => { root.confirm-logout = false; } }
                                 Action {
                                     label: root.confirm-logout ? "Confirmar cierre" : "Cerrar sesión"; danger: true; enabled: !root.busy;

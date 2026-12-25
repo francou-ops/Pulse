@@ -13,6 +13,7 @@ mod models;
 #[path = "../../src-tauri/src/music_req.rs"]
 mod music_req;
 mod plex;
+mod plex_auth;
 mod session;
 #[path = "../../src-tauri/src/subsonic.rs"]
 mod subsonic;
@@ -139,6 +140,11 @@ impl Library {
 
 enum Input {
     Connect(Server, String),
+    StartPlex,
+    CancelPlex,
+    PlexAuthorized(u64, Result<plex_auth::AuthorizedPlex, String>),
+    PickPlex(usize),
+    PlexSelected(u64, Result<(Server, String, plex::Plex), String>),
     Browse(String),
     Search(String),
     Open(i32, usize, bool, bool),
@@ -160,7 +166,7 @@ enum Input {
     RequestsReady(String, Result<Vec<MusicReqJob>, String>),
     RequestAction(String, String),
     TileComplete(i32, i32),
-    Artwork(String, String),
+    Artwork(String),
     Tile(i32, i32),
     Exit,
 }
@@ -284,17 +290,37 @@ struct Location {
     navigation_section: String,
 }
 
+#[derive(Default)]
+struct PlexLogin {
+    generation: u64,
+    task: Option<tokio::task::AbortHandle>,
+    authorized: Option<plex_auth::AuthorizedPlex>,
+}
+
+impl PlexLogin {
+    fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.authorized = None;
+    }
+}
+
 struct Worker {
     window: Weak<PulseWindow>,
     audio: AudioEngine,
     cache: Arc<DiskCache>,
     session: Session,
+    plex_client_id: String,
+    plex_login: PlexLogin,
     library: Option<Library>,
     view: View,
     offset: usize,
     more: bool,
     view_id: Arc<AtomicI32>,
     tile_slots: Arc<tokio::sync::Semaphore>,
+    artwork_slot: Arc<tokio::sync::Semaphore>,
     requested_tiles: RefCell<HashSet<i32>>,
     decoded_tiles: Arc<Mutex<VecDeque<usize>>>,
     grid_start: usize,
@@ -512,22 +538,36 @@ impl Worker {
     }
 
     async fn connect(&mut self, mut server: Server, credential: String) -> Result<(), String> {
-        server.url = config::normalize_server_url(&server.url)?;
-        if server.user.trim().is_empty() || credential.is_empty() {
+        let credential = if server.provider == "plex" {
+            credential.trim().to_owned()
+        } else {
+            credential
+        };
+        server.url = if server.provider == "plex" {
+            plex_auth::server_url(&server.url, true)?
+        } else {
+            config::normalize_server_url(&server.url)?
+        };
+        let user = server.user.trim();
+        if server.provider == "plex" && user.is_empty() {
+            server.user = "Plex".into();
+        } else {
+            server.user = user.to_owned();
+        }
+        if server.user.is_empty() || credential.is_empty() {
             return Err("Completa el usuario y la credencial".into());
         }
         let library = Library::connect(&server, credential.clone()).await?;
-        let label = if server.provider == "plex" {
-            "Plex conectado"
-        } else {
-            "Navidrome conectado"
-        };
-        credential_entry(&server)?
-            .set_password(&credential)
-            .map_err(|error| format!("No se pudo guardar la credencial en el llavero: {error}"))?;
-        self.session
-            .set("server", &server)
-            .map_err(|e| e.to_string())?;
+        self.activate_library(server, credential, library).await
+    }
+
+    async fn activate_library(
+        &mut self,
+        server: Server,
+        credential: String,
+        library: Library,
+    ) -> Result<(), String> {
+        self.checkpoint();
         let navidrome = matches!(library, Library::Navidrome(_));
         let quality = if navidrome {
             self.session
@@ -538,36 +578,55 @@ impl Worker {
             StreamingQuality::Original
         };
         let provider = library.playback();
-        let key = format!("playback:{}", provider.account());
+        let downloads: Vec<Song> = self
+            .session
+            .get(&format!("downloads:{}", provider.account()))
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+        let playback: Option<Playback> = self
+            .session
+            .get(&format!("playback:{}", provider.account()))
+            .map_err(|error| error.to_string())?;
+        credential_entry(&server)?
+            .set_password(&credential)
+            .map_err(|error| format!("No se pudo guardar la credencial en el llavero: {error}"))?;
+        self.session
+            .set("server", &server)
+            .map_err(|error| error.to_string())?;
+
+        self.plex_login.cancel();
+        if let Some(task) = self.download_task.take() {
+            task.abort();
+        }
+        self.account_epoch = self.account_epoch.wrapping_add(1);
+        self.view_id.fetch_add(1, Ordering::Relaxed);
+        self.active_download = None;
+        self.attempted_downloads.clear();
+        self.offline_only = false;
+        self.stream_only = false;
+        self.audio.send(AudioCommand::ClearQueue);
         self.audio.send(AudioCommand::SetClient(Some(provider)));
         self.audio.send(AudioCommand::SetQuality(quality));
-        if let Ok(Some(saved)) = self.session.get::<Playback>(&key) {
-            if saved.index < saved.queue.len() {
-                self.offline_only = saved.offline_only;
-                self.stream_only = saved.stream_only;
-                self.audio.send(AudioCommand::PlayQueue {
-                    songs: saved.queue,
-                    start_index: saved.index,
-                    position: Some(saved.position),
-                    original: saved.stream_only,
-                    paused: true,
-                    offline_only: saved.offline_only,
-                });
-            }
+        if let Some(saved) = playback.filter(|saved| saved.index < saved.queue.len()) {
+            self.offline_only = saved.offline_only;
+            self.stream_only = saved.stream_only;
+            self.audio.send(AudioCommand::PlayQueue {
+                songs: saved.queue,
+                start_index: saved.index,
+                position: Some(saved.position),
+                original: saved.stream_only,
+                paused: true,
+                offline_only: saved.offline_only,
+            });
         }
-        let download_key = format!("downloads:{}", library.playback().account());
-        self.queued_downloads = self
-            .session
-            .get(&download_key)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+        self.queued_downloads = downloads;
         self.library = Some(library);
         self.playlists.clear();
+        self.display_playlist_options();
         self.home_requests.clear();
         self.back.clear();
         self.forward.clear();
         self.history();
-        self.start_download();
         self.publish_activity();
         let request_enabled = !self.relay_url.is_empty();
         let prefer_original = self
@@ -584,9 +643,110 @@ impl Worker {
             window.set_stream_only(prefer_original);
             window.set_request_enabled(request_enabled);
             window.set_connected(true);
-            window.set_server_label(label.into());
+            window.set_server_label(
+                if navidrome {
+                    "Navidrome conectado"
+                } else {
+                    "Plex conectado"
+                }
+                .into(),
+            );
+            window.set_connection_open(false);
+            window.set_plex_waiting(false);
+            window.set_plex_choices(ModelRc::default());
+            window.set_connection_message("".into());
+            window.set_lyrics_open(false);
+            window.set_queue_open(false);
+            window.set_activity_open(false);
+            window.set_now_id("".into());
+            window.set_now_cover("".into());
+            window.set_artwork(slint::Image::default());
+            window.set_large_artwork(slint::Image::default());
+            window.set_accent(default_accent());
+            window.set_local_id("".into());
+            window.set_local_title("".into());
+            reset_lyrics(&window);
         });
-        self.handle_browse("Inicio").await
+        self.start_download();
+        if let Err(error) = self.handle_browse("Inicio").await {
+            self.view = View::Empty;
+            self.display("Inicio");
+            let _ = self
+                .window
+                .upgrade_in_event_loop(move |window| window.set_status(error.into()));
+        }
+        Ok(())
+    }
+
+    fn start_plex(&mut self) {
+        self.plex_login.cancel();
+        let generation = self.plex_login.generation;
+        let client_id = self.plex_client_id.clone();
+        let input = self.input.clone();
+        self.plex_state(true, "", Vec::new());
+        self.plex_login.task = Some(
+            tokio::spawn(async move {
+                let result = plex_auth::authorize(&client_id).await;
+                let _ = input.send(Input::PlexAuthorized(generation, result));
+            })
+            .abort_handle(),
+        );
+    }
+
+    fn plex_choices(&self) -> Vec<slint::SharedString> {
+        self.plex_login
+            .authorized
+            .as_ref()
+            .map(|authorized| {
+                authorized
+                    .servers
+                    .iter()
+                    .map(|server| server.name.as_str().into())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn plex_state(
+        &self,
+        waiting: bool,
+        message: impl Into<String>,
+        choices: Vec<slint::SharedString>,
+    ) {
+        let message = message.into();
+        let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_plex_waiting(waiting);
+            window.set_connection_message(message.into());
+            window.set_plex_choices(ModelRc::new(VecModel::from(choices)));
+        });
+    }
+
+    fn pick_plex(&mut self, index: usize) -> Result<(), String> {
+        let authorized = self
+            .plex_login
+            .authorized
+            .as_ref()
+            .ok_or("Inicia sesión en Plex primero")?;
+        let resource = authorized
+            .servers
+            .get(index)
+            .cloned()
+            .ok_or("Elige un servidor de Plex")?;
+        let username = authorized.username.clone();
+        let generation = self.plex_login.generation;
+        let input = self.input.clone();
+        if let Some(task) = self.plex_login.task.take() {
+            task.abort();
+        }
+        self.plex_state(true, "", self.plex_choices());
+        self.plex_login.task = Some(
+            tokio::spawn(async move {
+                let result = resource.connect(&username).await;
+                let _ = input.send(Input::PlexSelected(generation, result));
+            })
+            .abort_handle(),
+        );
+        Ok(())
     }
 
     fn remember_downloads(&self) -> Result<(), String> {
@@ -717,9 +877,58 @@ impl Worker {
     }
 
     async fn handle(&mut self, input: Input) -> Result<(), String> {
-        if let Input::Connect(server, secret) = input {
-            return self.connect(server, secret).await;
-        }
+        let input = match input {
+            Input::Connect(server, secret) => {
+                self.plex_login.cancel();
+                return self.connect(server, secret).await;
+            }
+            Input::StartPlex => {
+                self.start_plex();
+                return Ok(());
+            }
+            Input::CancelPlex => {
+                self.plex_login.cancel();
+                self.plex_state(false, "", Vec::new());
+                return Ok(());
+            }
+            Input::PlexAuthorized(generation, result) => {
+                if generation == self.plex_login.generation {
+                    self.plex_login.task = None;
+                    match result {
+                        Ok(authorized) => {
+                            self.plex_login.authorized = Some(authorized);
+                            let choices = self.plex_choices();
+                            let message = if choices.is_empty() {
+                                "Tu cuenta no tiene servidores Plex disponibles"
+                            } else {
+                                ""
+                            };
+                            self.plex_state(false, message, choices);
+                        }
+                        Err(error) => self.plex_state(false, error, Vec::new()),
+                    }
+                }
+                return Ok(());
+            }
+            Input::PickPlex(index) => return self.pick_plex(index),
+            Input::PlexSelected(generation, result) => {
+                if generation == self.plex_login.generation {
+                    self.plex_login.task = None;
+                    let error = match result {
+                        Ok((server, token, plex)) => self
+                            .activate_library(server, token, Library::Plex(Arc::new(plex)))
+                            .await
+                            .err(),
+                        Err(error) => Some(error),
+                    };
+                    if let Some(error) = error {
+                        self.plex_state(false, error, self.plex_choices());
+                    }
+                }
+                return Ok(());
+            }
+            input => input,
+        };
         if self.library.is_none()
             && matches!(
                 input,
@@ -1103,20 +1312,40 @@ impl Worker {
                 }
             }
             Input::Tile(id, index) => self.load_tile(client.clone(), id, index),
-            Input::Artwork(song_id, cover_id) => {
+            Input::Artwork(cover_id) => {
                 let epoch = self.account_epoch as i32;
                 let provider = client.playback();
                 let cache = self.cache.clone();
                 let window = self.window.clone();
-                let slots = self.tile_slots.clone();
+                let slots = self.artwork_slot.clone();
+                let audio = self.audio.clone();
                 tokio::spawn(async move {
                     let Ok(_permit) = slots.acquire_owned().await else {
                         return;
                     };
+                    if !audio
+                        .inspect(|state| {
+                            state
+                                .current_song
+                                .as_ref()
+                                .and_then(|song| song.cover_art.as_deref())
+                                == Some(cover_id.as_str())
+                        })
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     let Ok(path) = cached_cover(&provider, &cache, &cover_id, 512).await else {
+                        let _ = window.upgrade_in_event_loop(move |window| {
+                            if window.get_account_epoch() == epoch
+                                && window.get_now_cover().as_str() == cover_id
+                            {
+                                window.set_accent(default_accent());
+                            }
+                        });
                         return;
                     };
-                    let accent = cover_accent(&path);
+                    let accent = cover_accent(&path).unwrap_or_else(default_accent);
                     let Ok(Ok((large, small))) = tokio::task::spawn_blocking(move || {
                         let large = decode_cover(path, GRID_COVER)?;
                         let small = image::imageops::resize(
@@ -1133,13 +1362,11 @@ impl Worker {
                     };
                     let _ = window.upgrade_in_event_loop(move |window| {
                         if window.get_account_epoch() == epoch
-                            && window.get_now_id().as_str() == song_id
+                            && window.get_now_cover().as_str() == cover_id
                         {
                             window.set_artwork(to_slint_image(small));
                             window.set_large_artwork(to_slint_image(large));
-                            if let Some(accent) = accent {
-                                window.set_accent(accent);
-                            }
+                            window.set_accent(accent);
                         }
                     });
                 });
@@ -1261,7 +1488,13 @@ impl Worker {
                 }
                 _ => {}
             },
-            Input::Connect(_, _) | Input::Exit => {}
+            Input::Connect(..)
+            | Input::StartPlex
+            | Input::CancelPlex
+            | Input::PlexAuthorized(..)
+            | Input::PickPlex(_)
+            | Input::PlexSelected(..)
+            | Input::Exit => {}
         }
         if let Some(previous) = previous {
             if previous.title != self.visible_title.borrow().as_str()
@@ -1461,6 +1694,7 @@ impl Worker {
     }
 
     fn load_lyrics(&self, library: &Library, song: Song) {
+        let epoch = self.account_epoch as i32;
         let library = library.clone();
         let cache = self.cache.clone();
         let window = self.window.clone();
@@ -1479,7 +1713,7 @@ impl Worker {
                 result
             };
             let _ = window.upgrade_in_event_loop(move |window| {
-                if window.get_now_id().as_str() != song.id {
+                if window.get_account_epoch() != epoch || window.get_now_id().as_str() != song.id {
                     return;
                 }
                 window.set_lyrics_loading(false);
@@ -1719,6 +1953,7 @@ impl Worker {
     }
 
     fn logout(&mut self) -> Result<(), String> {
+        self.plex_login.cancel();
         self.checkpoint();
         let saved: Option<Server> = self
             .session
@@ -1768,9 +2003,10 @@ impl Worker {
             window.set_lyrics_open(false);
             window.set_has_song(false);
             window.set_now_id("".into());
+            window.set_now_cover("".into());
             window.set_artwork(slint::Image::default());
             window.set_large_artwork(slint::Image::default());
-            window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
+            window.set_accent(default_accent());
             reset_lyrics(&window);
         });
         Ok(())
@@ -1782,9 +2018,9 @@ impl Worker {
                 .and_then(|entry| entry.get_password().map_err(|error| error.to_string()))
             {
                 if let Err(error) = self.connect(server, password).await {
-                    let _ = self
-                        .window
-                        .upgrade_in_event_loop(move |window| window.set_status(error.into()));
+                    let _ = self.window.upgrade_in_event_loop(move |window| {
+                        window.set_connection_message(error.into())
+                    });
                 }
             }
         }
@@ -1797,7 +2033,9 @@ impl Worker {
                     let Some(message) = message else { break };
                     if matches!(message, Input::Exit) { break; }
                     let busy = !matches!(message, Input::Artwork(..) | Input::Tile(..) | Input::TileComplete(..)
-                        | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..));
+                        | Input::Lyrics(_) | Input::PollRequests | Input::RequestsReady(..)
+                        | Input::StartPlex | Input::CancelPlex | Input::PlexAuthorized(..) | Input::PlexSelected(..));
+                    let connection = matches!(message, Input::Connect(..) | Input::PickPlex(_));
                     let activity = matches!(message, Input::RequestAction(..) | Input::DownloadFinished(..));
                     let settings = matches!(message, Input::SettingsAction(..) | Input::SettingsPreference(..) | Input::SetRelay(..) | Input::Quality(..));
                     let error = self.handle(message).await.err();
@@ -1805,6 +2043,10 @@ impl Worker {
                         let _ = self.window.upgrade_in_event_loop(move |window| {
                             window.set_busy(false);
                             let error = error.unwrap_or_default();
+                            if connection {
+                                window.set_connection_message(error.into());
+                                return;
+                            }
                             if settings {
                                 window.set_settings_busy(false);
                                 if !error.is_empty() {
@@ -1983,6 +2225,10 @@ async fn cached_cover(
         .ok_or_else(|| "Carátula no disponible".into())
 }
 
+fn default_accent() -> slint::Color {
+    slint::Color::from_rgb_u8(168, 85, 247)
+}
+
 fn cover_accent(path: &std::path::Path) -> Option<slint::Color> {
     let metadata = std::fs::read_to_string(path.with_extension("meta")).ok()?;
     let mut channels = metadata
@@ -1990,11 +2236,28 @@ fn cover_accent(path: &std::path::Path) -> Option<slint::Color> {
         .nth(1)?
         .split(',')
         .map(|component| component.trim().parse::<u8>().ok());
-    Some(slint::Color::from_rgb_u8(
-        channels.next()??,
-        channels.next()??,
-        channels.next()??,
-    ))
+    let color = [channels.next()??, channels.next()??, channels.next()??];
+    // Accent text and icons must remain readable even when the cover is nearly black.
+    let luminance = |rgb: [u8; 3]| {
+        let [r, g, b] = rgb.map(|channel| {
+            let srgb = f32::from(channel) / 255.0;
+            if srgb <= 0.04045 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        r * 0.2126 + g * 0.7152 + b * 0.0722
+    };
+    let [r, g, b] = (0..=20)
+        .map(|step| {
+            let blend = step as f32 / 20.0;
+            color.map(|channel| {
+                (f32::from(channel) + f32::from(255 - channel) * blend).round() as u8
+            })
+        })
+        .find(|rgb| luminance(*rgb) >= 0.20)?;
+    Some(slint::Color::from_rgb_u8(rgb[0], rgb[1], rgb[2]))
 }
 
 fn playlist_collage(paths: Vec<PathBuf>, size: u32) -> Option<image::RgbaImage> {
@@ -2147,6 +2410,7 @@ fn seek_to(
     engine: &AudioEngine,
     pending: &RefCell<Option<PendingSeek>>,
     seconds: f64,
+    lyric: bool,
 ) {
     let Some((song, duration, false)) = engine.inspect(|state| {
         (
@@ -2163,12 +2427,19 @@ fn seek_to(
     }
     let seconds = seconds.clamp(0.0, (duration - 0.2).max(0.0));
     *pending.borrow_mut() = Some(PendingSeek {
-        song,
+        song: song.clone(),
         seconds,
         started: Instant::now(),
     });
     update_position(window, seconds, duration);
-    engine.send(AudioCommand::Seek(seconds));
+    engine.send(if lyric {
+        AudioCommand::SeekLyric {
+            song_id: song,
+            seconds,
+        }
+    } else {
+        AudioCommand::Seek(seconds)
+    });
 }
 
 fn update_position(window: &PulseWindow, position: f64, duration: f64) {
@@ -2243,6 +2514,13 @@ fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("No hay directorio de datos"))?
         .join("PulseNative");
     let session = Session::open(&root)?;
+    let plex_client_id: String = if let Some(id) = session.get("plex_client_id")? {
+        id
+    } else {
+        let id = format!("{:032x}", rand::random::<u128>());
+        session.set("plex_client_id", &id)?;
+        id
+    };
     config::set_config_dir(root.clone());
     let cache = Arc::new(DiskCache::with_base_dir(root.join("cache")).map_err(anyhow::Error::msg)?);
     let streaming_quality: StreamingQuality = session.get("streaming_quality")?.unwrap_or_default();
@@ -2311,12 +2589,15 @@ fn main() -> anyhow::Result<()> {
         cache,
         audio: audio.clone(),
         session,
+        plex_client_id,
+        plex_login: PlexLogin::default(),
         library: None,
         view: View::Empty,
         offset: 0,
         more: false,
         view_id: Arc::new(AtomicI32::new(0)),
         tile_slots: Arc::new(tokio::sync::Semaphore::new(3)),
+        artwork_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         requested_tiles: RefCell::new(HashSet::new()),
         decoded_tiles: Arc::new(Mutex::new(VecDeque::new())),
         grid_start: 0,
@@ -2356,6 +2637,7 @@ fn main() -> anyhow::Result<()> {
     window.on_connect(move |url, user, password, plex| {
         if let Some(window) = weak.upgrade() {
             window.set_busy(true);
+            window.set_connection_message("".into());
         }
         let server = Server {
             provider: if plex { "plex" } else { "navidrome" }.into(),
@@ -2363,6 +2645,20 @@ fn main() -> anyhow::Result<()> {
             user: user.trim().into(),
         };
         let _ = send.send(Input::Connect(server, password.into()));
+    });
+    let send = sender.clone();
+    window.on_start_plex(move || {
+        let _ = send.send(Input::StartPlex);
+    });
+    let send = sender.clone();
+    window.on_cancel_plex(move || {
+        let _ = send.send(Input::CancelPlex);
+    });
+    let send = sender.clone();
+    window.on_pick_plex(move |index| {
+        if index >= 0 {
+            let _ = send.send(Input::PickPlex(index as usize));
+        }
     });
     let send = sender.clone();
     window.on_browse(move |view| {
@@ -2551,6 +2847,7 @@ fn main() -> anyhow::Result<()> {
                 &engine,
                 &next_seek,
                 f64::from(fraction.clamp(0.0, 1.0)) * f64::from(window.get_duration_seconds()),
+                false,
             );
         }
     });
@@ -2559,7 +2856,7 @@ fn main() -> anyhow::Result<()> {
     let weak = window.as_weak();
     window.on_seek_seconds(move |seconds| {
         if let Some(window) = weak.upgrade() {
-            seek_to(&window, &engine, &next_seek, f64::from(seconds));
+            seek_to(&window, &engine, &next_seek, f64::from(seconds), true);
         }
     });
 
@@ -2567,7 +2864,6 @@ fn main() -> anyhow::Result<()> {
     let weak = window.as_weak();
     let sender_art = sender.clone();
     let last_error = std::cell::RefCell::new(None::<String>);
-    let visible_cover = RefCell::new(None::<String>);
     timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
         let Some(window) = weak.upgrade() else { return };
         let Some((
@@ -2680,19 +2976,16 @@ fn main() -> anyhow::Result<()> {
             window.set_favorite(song.starred);
             if window.get_now_id().as_str() != song.id {
                 window.set_now_id(song.id.as_str().into());
-                if *visible_cover.borrow() != song.cover_art {
-                    *visible_cover.borrow_mut() = song.cover_art.clone();
+                let cover = song.cover_art.as_deref().unwrap_or_default();
+                if window.get_now_cover().as_str() != cover {
+                    window.set_now_cover(cover.into());
                     window.set_artwork(slint::Image::default());
                     window.set_large_artwork(slint::Image::default());
-                }
-                if let Some(cover) = song
-                    .cover_art
-                    .clone()
-                    .filter(|_| window.get_artwork().size().width == 0)
-                {
-                    let _ = sender_art.send(Input::Artwork(song.id.clone(), cover));
-                } else if song.cover_art.is_none() {
-                    window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
+                    if cover.is_empty() {
+                        window.set_accent(default_accent());
+                    } else {
+                        let _ = sender_art.send(Input::Artwork(cover.to_owned()));
+                    }
                 }
                 if window.get_lyrics_open() {
                     request_lyrics(&window, &sender_art, song);
@@ -2702,15 +2995,15 @@ fn main() -> anyhow::Result<()> {
             }
         } else if !window.get_now_id().is_empty() {
             window.set_now_id("".into());
+            window.set_now_cover("".into());
             window.set_now_title("Nada reproduciéndose".into());
             window.set_now_artist("".into());
             window.set_artwork(slint::Image::default());
             window.set_large_artwork(slint::Image::default());
             window.set_favorite(false);
-            window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
+            window.set_accent(default_accent());
             window.set_lyrics_open(false);
             reset_lyrics(&window);
-            *visible_cover.borrow_mut() = None;
         }
     });
     let result = window.run();

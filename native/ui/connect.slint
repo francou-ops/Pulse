@@ -1,0 +1,106 @@
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { Pill, IconButton } from "widgets.slint";
+
+export component ConnectPanel inherits Rectangle {
+    in property <bool> overlay;
+    in property <bool> busy;
+    in property <bool> plex-waiting;
+    in property <[string]> servers;
+    in property <string> message;
+    private property <int> method;
+    private property <int> selected-server;
+    callback connect(string, string, string, bool);
+    callback start-plex();
+    callback cancel-plex();
+    callback choose-plex(int);
+    callback close();
+
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: #ffffff18;
+    background: #14141b;
+    VerticalLayout {
+        padding: 20px; spacing: 12px; alignment: start;
+        HorizontalLayout {
+            height: 36px;
+            Text {
+                text: "Conectar biblioteca"; color: #f4f4f6; font-size: 24px; font-weight: 700;
+                horizontal-stretch: 1; vertical-alignment: center;
+            }
+            if root.overlay: IconButton {
+                label: "Cerrar"; icon: @image-url("icons/x.svg"); enabled: !root.busy;
+                activate => { root.close(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: start; spacing: 6px; height: 32px;
+            for text[index] in ["Navidrome", "Cuenta de Plex", "Plex por dirección"]: Pill {
+                label: text; selected: root.method == index; enabled: !root.busy;
+                activate => {
+                    if (root.method != index) {
+                        root.cancel-plex();
+                        root.method = index;
+                    }
+                }
+            }
+        }
+        if root.method != 1: VerticalLayout {
+            spacing: 7px;
+            Text { text: "Dirección del servidor"; color: #c8c8d1; font-size: 12px; font-weight: 600; }
+            address := LineEdit {
+                height: 33px;
+                placeholder-text: root.method == 2 ? "192.168.1.10:32400 o URL HTTPS" : "https://servidor:4533";
+            }
+            Text { text: root.method == 2 ? "Usuario o alias (opcional)" : "Usuario"; color: #c8c8d1; font-size: 12px; font-weight: 600; }
+            name := LineEdit { height: 33px; placeholder-text: root.method == 2 ? "Plex" : "Usuario"; }
+            Text { text: root.method == 2 ? "Token de Plex" : "Contraseña"; color: #c8c8d1; font-size: 12px; font-weight: 600; }
+            secret := LineEdit {
+                height: 33px; input-type: password;
+                accepted => { if (!root.busy) { root.connect(address.text, name.text, self.text, root.method == 2); } }
+            }
+            HorizontalLayout {
+                height: 38px; alignment: start;
+                Pill {
+                    height: 36px; selected: true; label: root.busy ? "Conectando…" : "Conectar";
+                    enabled: !root.busy;
+                    activate => { root.connect(address.text, name.text, secret.text, root.method == 2); }
+                }
+            }
+        }
+        if root.method == 1: VerticalLayout {
+            spacing: 9px;
+            if root.servers.length == 0: Text {
+                text: root.plex-waiting ? "Completa el inicio de sesión en la ventana de Plex." :
+                    "Inicia sesión en el navegador para encontrar los servidores de tu cuenta de Plex.";
+                color: #b2b2bf; font-size: 13px; wrap: word-wrap;
+            }
+            if root.servers.length > 0: Text { text: "Servidor de Plex"; color: #c8c8d1; font-size: 12px; font-weight: 600; }
+            if root.servers.length > 0: ComboBox {
+                height: 34px; model: root.servers; current-index <=> root.selected-server; enabled: !root.plex-waiting;
+            }
+            HorizontalLayout {
+                spacing: 8px; height: 38px; alignment: start;
+                if root.servers.length == 0 && !root.plex-waiting: Pill {
+                    height: 36px; label: "Abrir Plex en el navegador"; selected: true;
+                    activate => { root.start-plex(); }
+                }
+                if root.servers.length > 0 && !root.plex-waiting: Pill {
+                    height: 36px; label: "Conectar servidor"; selected: true;
+                    activate => { root.choose-plex(root.selected-server); }
+                }
+                if root.plex-waiting: Pill {
+                    height: 36px; label: "Cancelar";
+                    activate => { root.cancel-plex(); }
+                }
+                if root.servers.length > 0 && !root.plex-waiting: Pill {
+                    height: 36px; label: "Usar otra cuenta";
+                    activate => { root.start-plex(); }
+                }
+            }
+            if root.plex-waiting && root.servers.length > 0: Text {
+                text: "Buscando una conexión con el servidor…"; color: #b2b2bf; font-size: 12px;
+            }
+        }
+        if root.message != "": Text { text: root.message; color: #fecdd3; font-size: 12px; wrap: word-wrap; }
+    }
+}

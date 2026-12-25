@@ -365,7 +365,7 @@ fn song(value: &Value) -> Option<Song> {
         artist_id: field(value, "grandparentRatingKey"),
         album: field(value, "parentTitle").unwrap_or_default(),
         album_id: field(value, "parentRatingKey"),
-        cover_art: field(value, "thumb").or_else(|| field(value, "parentThumb")),
+        cover_art: field(value, "parentThumb").or_else(|| field(value, "thumb")),
         duration: number(value, "duration").unwrap_or(0) / 1000,
         track: number(value, "index"),
         disc_number: number(value, "parentIndex"),
