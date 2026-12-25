@@ -339,6 +339,7 @@ impl Worker {
                 artwork: slint::Image::default(),
             }).collect();
             window.set_screen_title(title.into());
+            window.set_grid_rows(ModelRc::default());
             window.set_entries(ModelRc::new(VecModel::from(entries)));
             window.set_grid_sections(ModelRc::new(VecModel::from(sections)));
             window.set_home(home);
@@ -551,7 +552,12 @@ impl Worker {
         let current_id = self.view_id.load(Ordering::Relaxed);
         let previous = match &input {
             Input::Browse(name) if !matches!(name.as_str(), "back" | "forward" | "more" | "earlier" | "refresh") => Some(self.location()),
-            Input::Search(_) | Input::Similar | Input::Open(_, _, _, _) => Some(self.location()),
+            Input::Search(_) | Input::Similar => Some(self.location()),
+            Input::Open(id, _, _, false)
+                if *id == current_id && matches!(
+                    self.view,
+                    View::Home(..) | View::Albums(_) | View::Artists(_) | View::Playlists(_) | View::Catalog(_)
+                ) => Some(self.location()),
             _ => None,
         };
         match input {
