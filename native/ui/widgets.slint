@@ -12,6 +12,8 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
     out property <bool> has-hover: hit.has-hover;
+    callback wheel(PointerScrollEvent) -> EventResult;
+    wheel(event) => { return reject; }
     callback activate();
     width: prominent ? 36px : 28px;
     height: self.width;
@@ -28,7 +30,10 @@ export component IconButton inherits Rectangle {
         source: root.icon;
         colorize: root.prominent ? #0b0b0f : hit.has-hover ? #ffffff : root.tint;
     }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
+    hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); }
+        scroll-event(event) => { root.wheel(event) }
+    }
 }
 
 export component Cover inherits Rectangle {

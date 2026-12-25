@@ -750,6 +750,11 @@ export component PulseWindow inherits Window {
                             x: 0; y: 6px; width: 16px; label: root.volume > 0.001 ? "Silenciar" : "Restaurar volumen";
                             icon: root.volume > 0.001 ? @image-url("icons/Volume2.svg") : @image-url("icons/volume-x.svg");
                             tint: #ffffff80;
+                            wheel(event) => {
+                                if (event.delta-y == 0px) { return reject; }
+                                root.adjust-volume(clamp(root.volume + (event.delta-y > 0px ? 0.04 : -0.04), 0, 1));
+                                return accept;
+                            }
                             activate => {
                                 if (root.volume > 0.001) { root.unmuted-volume = root.volume; root.adjust-volume(0); }
                                 else { root.adjust-volume(root.unmuted-volume); }

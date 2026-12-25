@@ -960,13 +960,22 @@ impl Worker {
                 if let Some(job) = self.home_requests.iter().find(|job| job.job_id == id) {
                     match action.as_str() {
                         "retry" => {
+                            let item_type = job
+                                .item_type
+                                .clone()
+                                .ok_or("Busca el título para volver a solicitarlo.")?;
+                            let album = if item_type == "album" {
+                                job.title.clone()
+                            } else {
+                                String::new()
+                            };
                             let body = MusicReqRequestBody {
-                                item_type: job.item_type.clone().unwrap_or_else(|| "track".into()),
+                                item_type,
                                 title: job.title.clone(),
                                 artist: job.artist.clone(),
-                                album: None,
+                                album,
                                 year: None,
-                                duration_sec: None,
+                                duration_sec: 0,
                                 cover_url: job.cover_url.clone(),
                                 replace: None,
                                 replace_path: None,
@@ -2013,6 +2022,15 @@ fn clock(seconds: f64) -> String {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // Configure the font database before starting threads that can read the environment.
+        let system_font = std::path::Path::new("/System/Library/Fonts/SFNS.ttf");
+        if std::env::var_os("SLINT_DEFAULT_FONT").is_none() && system_font.is_file() {
+            std::env::set_var("SLINT_DEFAULT_FONT", system_font);
+        }
+    }
+
     let root: PathBuf = dirs::data_local_dir()
         .ok_or_else(|| anyhow::anyhow!("No hay directorio de datos"))?
         .join("PulseNative");
@@ -2025,15 +2043,16 @@ fn main() -> anyhow::Result<()> {
     let relay_url: String = session
         .get("music_req_url")?
         .unwrap_or_else(|| std::env::var("PULSE_MUSIC_REQ_URL").unwrap_or_default());
-    let audio = AudioEngine::new(cache.clone(), |_| {}, true, 0.8, streaming_quality.clone());
-    audio.send(AudioCommand::PreferOffline(prefer_offline));
+    let audio = AudioEngine::new(
+        cache.clone(),
+        |_| {},
+        prefer_offline,
+        0.8,
+        streaming_quality.clone(),
+    );
     #[cfg(target_os = "macos")]
     {
         use slint::winit_030::winit::{platform::macos::WindowAttributesExtMacOS, window::Theme};
-        let system_font = std::path::Path::new("/System/Library/Fonts/SFNS.ttf");
-        if std::env::var_os("SLINT_DEFAULT_FONT").is_none() && system_font.is_file() {
-            std::env::set_var("SLINT_DEFAULT_FONT", system_font);
-        }
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name("software".into())
@@ -2348,7 +2367,6 @@ fn main() -> anyhow::Result<()> {
         window.set_has_song(song.is_some());
         let (format, detail) = song
             .as_ref()
-            .filter(|_| !loading)
             .map(|song| audio_badge(song, &quality))
             .unwrap_or_default();
         window.set_quality_label(format.into());
@@ -2393,9 +2411,13 @@ fn main() -> anyhow::Result<()> {
         };
         update_position(&window, position, duration);
         if window.get_queue_open() {
+            let rows = window.get_queue_rows();
             if let Some((index, queue)) = audio.inspect(|state| {
-                (
-                    state.queue_index,
+                let changed = rows.row_count() != state.queue.len()
+                    || rows.iter().zip(&state.queue).any(|(row, song)| {
+                        row.title.as_str() != song.title || row.artist.as_str() != song.artist
+                    });
+                let queue = changed.then(|| {
                     state
                         .queue
                         .iter()
@@ -2403,11 +2425,12 @@ fn main() -> anyhow::Result<()> {
                             title: song.title.as_str().into(),
                             artist: song.artist.as_str().into(),
                         })
-                        .collect::<Vec<_>>(),
-                )
+                        .collect::<Vec<_>>()
+                });
+                (state.queue_index, queue)
             }) {
                 window.set_queue_index(index as i32);
-                if !window.get_queue_rows().iter().eq(queue.iter().cloned()) {
+                if let Some(queue) = queue {
                     window.set_queue_rows(ModelRc::new(VecModel::from(queue)));
                 }
             }
