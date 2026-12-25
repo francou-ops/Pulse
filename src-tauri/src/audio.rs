@@ -117,25 +117,28 @@ impl AudioFile {
 }
 
 // Native FLAC begins with its fixed-size STREAMINFO block. Read only that header.
-fn apply_flac_format(bytes: &AudioFile, song: Option<&mut Song>) {
-    let Some(song) = song else { return };
+fn apply_flac_format(bytes: &AudioFile, song: Option<&mut Song>) -> Option<Duration> {
+    let song = song?;
     let mut header = [0u8; 42];
     let mut reader = AudioReader { file: bytes.clone(), offset: 0 };
-    if reader.read_exact(&mut header).is_err() { return; }
-    let Some((rate, depth)) = flac_stream_info(&header) else { return };
+    reader.read_exact(&mut header).ok()?;
+    let (rate, depth, samples) = flac_stream_info(&header)?;
     song.suffix = Some("flac".into());
     song.sampling_rate = Some(rate);
     song.bit_depth = Some(depth);
+    (samples > 0).then(|| Duration::from_secs_f64(samples as f64 / f64::from(rate)))
 }
 
-fn flac_stream_info(header: &[u8; 42]) -> Option<(u32, u32)> {
+fn flac_stream_info(header: &[u8; 42]) -> Option<(u32, u32, u64)> {
     if &header[..4] != b"fLaC" || header[4] & 0x7f != 0 || header[5..8] != [0, 0, 34] {
         return None;
     }
     let rate = (u32::from(header[18]) << 12)
         | (u32::from(header[19]) << 4) | (u32::from(header[20]) >> 4);
     let depth = ((u32::from(header[20]) & 1) << 4) | (u32::from(header[21]) >> 4);
-    (rate > 0).then_some((rate, depth + 1))
+    let samples = (u64::from(header[21] & 0x0f) << 32)
+        | u64::from(u32::from_be_bytes([header[22], header[23], header[24], header[25]]));
+    (rate > 0).then_some((rate, depth + 1, samples))
 }
 
 #[cfg(test)]
@@ -148,7 +151,8 @@ mod regressions {
         header[..8].copy_from_slice(b"fLaC\x80\x00\x00\x22");
         let rate_and_depth = (44_100u32 << 12) | (1 << 9) | (15 << 4);
         header[18..22].copy_from_slice(&rate_and_depth.to_be_bytes());
-        assert_eq!(flac_stream_info(&header), Some((44_100, 16)));
+        header[22..26].copy_from_slice(&882_000u32.to_be_bytes());
+        assert_eq!(flac_stream_info(&header), Some((44_100, 16, 882_000)));
         header[0] = b'X';
         assert_eq!(flac_stream_info(&header), None);
     }
@@ -373,8 +377,8 @@ impl AudioEngine {
                                 if ensure_sink(stream_pair, sink, st.volume).is_ok() {
                                     if let Some(s) = sink.as_ref() {
                                         if let Ok(decoder) = bytes.decoder() {
-                                            apply_flac_format(bytes, st.current_song.as_mut());
-                                            if let Some(dur) = decoder.total_duration() {
+                                            if let Some(dur) = apply_flac_format(bytes, st.current_song.as_mut())
+                                                .or_else(|| decoder.total_duration()) {
                                                 st.duration_secs = dur.as_secs_f64();
                                             }
                                             s.append(decoder);
@@ -884,8 +888,8 @@ impl AudioEngine {
                                         if let Some(s) = sink.as_ref() {
                                             match bytes.decoder() {
                                                 Ok(mut decoder) => {
-                                                    apply_flac_format(&bytes, st.current_song.as_mut());
-                                                    if let Some(dur) = decoder.total_duration() {
+                                                    if let Some(dur) = apply_flac_format(&bytes, st.current_song.as_mut())
+                                                        .or_else(|| decoder.total_duration()) {
                                                         st.duration_secs = dur.as_secs_f64();
                                                     }
                                                     if let Some((_, target_pos, was_playing)) = swap_info {

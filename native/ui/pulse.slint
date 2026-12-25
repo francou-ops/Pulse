@@ -612,8 +612,14 @@ export component PulseWindow inherits Window {
                             viewport-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
                             changed generation => { self.viewport-y = 0px; }
-                            property <int> artist-center: root.artist-grid ? max(0, floor((-self.viewport-y + self.visible-height / 2) / self.pitch) * root.columns + floor(root.columns / 2)) : 0;
-                            changed artist-center => { if (root.artist-grid) { root.artist-center-changed(self.artist-center); } }
+                            // Reading geometry from a change tracker here can re-enter the parent layout
+                            // when the conditional grid is mounted. Update the cache priority after input.
+                            scrolled => {
+                                if (root.artist-grid) {
+                                    let center = floor((-self.viewport-y + self.visible-height / 2) / self.pitch);
+                                    root.artist-center-changed(max(0, center * root.columns + floor(root.columns / 2)));
+                                }
+                            }
                             vertical-stretch: 1;
                             if root.home: Rectangle {
                                 width: cover-grid.visible-width; y: 0; height: cover-grid.summary-height;
