@@ -451,9 +451,6 @@ impl Plex {
 }
 
 impl PlaybackProvider for Plex {
-    fn progressive_audio(&self) -> bool {
-        false
-    }
     fn account(&self) -> &str {
         &self.account
     }

@@ -31,6 +31,40 @@ export component SearchField inherits Rectangle {
     }
 }
 
+export component TrackFilterBar inherits Rectangle {
+    in property <string> query;
+    in property <int> selected-sort;
+    callback filter(string, int);
+    private property <[string]> orders: ["Título A–Z", "Título Z–A", "Artista"];
+    function submit() { settle.stop(); root.filter(search.query, root.selected-sort); }
+    function debounce() { settle.stop(); settle.start(); }
+    function choose(index: int) { settle.stop(); root.filter(search.query, index); }
+    settle := Timer { running: false; interval: 260ms; triggered => { root.submit(); } }
+    search := SearchField {
+        x: 0; y: 0; width: min(400px, parent.width - 165px); height: 36px;
+        placeholder: "Filtrar por título"; query: root.query;
+        edited => { root.debounce(); }
+        accepted => { root.submit(); }
+    }
+    Pill {
+        x: search.width + 10px; y: 0; width: 139px; height: 36px; border-radius: 10px;
+        label: root.orders[max(0, min(root.selected-sort, 2))];
+        activate => { ordering.show(); }
+        ordering := PopupWindow {
+            x: 0; y: 40px; width: 144px; height: 116px;
+            close-policy: close-on-click-outside;
+            Rectangle {
+                border-radius: 11px; border-width: 1px; border-color: #ffffff25; background: #1c1c25;
+                for label[index] in root.orders: Pill {
+                    x: 5px; y: 5px + index * 35px; width: 134px; height: 32px;
+                    border-radius: 7px; label: label; selected: root.selected-sort == index;
+                    activate => { root.choose(index); ordering.close(); }
+                }
+            }
+        }
+    }
+}
+
 component Spinner inherits Rectangle {
     width: 14px; height: 14px;
     in property <color> tint: #7dd3fc;

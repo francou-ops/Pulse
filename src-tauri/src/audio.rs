@@ -17,7 +17,6 @@ pub type ProviderResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> 
 
 pub trait PlaybackProvider: Send + Sync {
     fn account(&self) -> &str;
-    fn progressive_audio(&self) -> bool { true }
     fn downloads(&self) -> Option<Arc<crate::downloads::DownloadStore>>;
     fn open_audio<'a>(&'a self, id: &'a str, quality: &'a StreamingQuality) -> ProviderResult<'a, reqwest::Response>;
     fn scrobble<'a>(&'a self, id: &'a str, submission: bool) -> ProviderResult<'a, ()>;
@@ -155,6 +154,10 @@ mod regressions {
     }
 }
 
+fn volume_gain(volume: f32) -> f32 {
+    if volume <= 0.0 { 0.0 } else { 10.0_f32.powf((volume - 1.0) * 1.8) }
+}
+
 struct AudioData {
     bytes: AudioFile,
     label: String,
@@ -275,7 +278,7 @@ impl AudioEngine {
                             if let Some((_, handle)) = stream_pair.as_ref() {
                                 let new_sink = Sink::try_new(handle)
                                     .map_err(|e| format!("Error creando sink de audio: {e}"))?;
-                                new_sink.set_volume(vol);
+                                new_sink.set_volume(volume_gain(vol));
                                 *sink = Some(new_sink);
                             }
                         }
@@ -439,9 +442,6 @@ impl AudioEngine {
                         let Some(c) = client.clone() else {
                             return;
                         };
-                        if !c.progressive_audio() {
-                            return;
-                        }
                         let sid = next_song.id.clone();
                         let q = if force_server.get() { StreamingQuality::Original } else { quality.clone() };
                         let (otx, orx) = tokio::sync::oneshot::channel();
@@ -783,7 +783,7 @@ impl AudioEngine {
                                         let v = vol.clamp(0.0, 1.0);
                                         st.volume = v;
                                         if let Some(s) = sink.as_ref() {
-                                            s.set_volume(v);
+                                            s.set_volume(volume_gain(v));
                                         }
                                         emit_state(&st);
                                     }
@@ -1140,19 +1140,29 @@ async fn transfer_audio(
         let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
         let reader = Arc::new(file.try_clone().await.map_err(|e| e.to_string())?.into_std().await);
         let length = response.content_length();
-        // Some formats use tables at the end. Enable progressive reading only for FLAC.
-        let progressive = client.progressive_audio() && quality == StreamingQuality::Original
-            && response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
-                .is_some_and(|mime| matches!(mime.split(';').next(), Some("audio/flac" | "audio/x-flac")));
+        // Inspect the file signature because Plex may serve FLAC as application/octet-stream.
+        // A known length lets the decoder seek relative to EOF without waiting for the transfer.
+        let mut prefix = [0; 4];
+        let mut prefix_len = 0;
+        let may_stream = quality == StreamingQuality::Original && length.is_some();
         let progress = Arc::new(Transfer { length, state: Mutex::new(TransferState::default()), changed: Condvar::new() });
         let transfer = async {
             let mut received = 0;
             loop {
-                if ready.is_none() && Arc::strong_count(&progress) == 1 { return Ok(()); }
+                if ready.as_ref().is_some_and(|sender| sender.is_closed())
+                    || (ready.is_none() && Arc::strong_count(&progress) == 1) {
+                    return Ok(());
+                }
                 let chunk = tokio::time::timeout(Duration::from_secs(20), response.chunk()).await
                     .map_err(|_| "El servidor dejó de enviar audio".to_owned())?
                     .map_err(|e| e.to_string())?;
                 let Some(chunk) = chunk else { break; };
+                if may_stream && prefix_len < prefix.len() {
+                    let needed = (prefix.len() - prefix_len).min(chunk.len());
+                    prefix[prefix_len..prefix_len + needed].copy_from_slice(&chunk[..needed]);
+                    prefix_len += needed;
+                }
+                let progressive = may_stream && prefix_len == prefix.len() && &prefix == b"fLaC";
                 file.write_all(&chunk).await.map_err(|e| e.to_string())?;
                 received += chunk.len() as u64;
                 if progressive {
@@ -1160,7 +1170,7 @@ async fn transfer_audio(
                     progress.state.lock().map_err(|e| e.to_string())?.available = received;
                     progress.changed.notify_all();
                 }
-                if progressive && received >= 512 * 1024 {
+                if progressive && received >= 192 * 1024 {
                     if let Some(sender) = ready.take() {
                         if sender.send(Ok(AudioData {
                             bytes: AudioFile { file: reader.clone(), transfer: Some(progress.clone()) },

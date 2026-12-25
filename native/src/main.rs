@@ -168,6 +168,7 @@ enum Input {
     Browse(String),
     Search(String),
     TrackFilter(String, i32),
+    PlayVisible(i32, bool, bool),
     Spotlight(String),
     SpotlightReady(u64, String, Result<models::SearchResults, String>),
     RequestSearch(String, bool),
@@ -504,6 +505,7 @@ impl Worker {
         self.requested_tiles.borrow_mut().clear();
         self.artist_center.store(0, Ordering::Relaxed);
         let decoded_tiles = self.decoded_tiles.clone();
+        let generation = self.view_id.clone();
         let downloads = if tracks {
             self.library
                 .as_ref()
@@ -516,6 +518,9 @@ impl Worker {
         let download_size = format_bytes(downloads.iter().map(|item| item.size_bytes).sum());
         let saved: HashSet<_> = downloads.into_iter().map(|item| item.song.id).collect();
         let _ = self.window.upgrade_in_event_loop(move |window| {
+            if generation.load(Ordering::Relaxed) != id {
+                return;
+            }
             let entries: Vec<_> = rows
                 .into_iter()
                 .map(|row| LibraryRow {
@@ -541,7 +546,6 @@ impl Worker {
                 })
                 .collect();
             decoded_tiles.lock().unwrap().clear();
-            window.set_screen_title(title.into());
             window.set_track_filter(track_query.into());
             window.set_track_sort(track_sort);
 
@@ -577,6 +581,7 @@ impl Worker {
             update_grid_rows(&window);
             window.set_can_load_more(more);
             window.set_previous_page(previous);
+            window.set_screen_title(title.into());
         });
         if matches!(self.view, View::Collection { .. }) {
             let _ = self.input.send(Input::Tile(id, -1));
@@ -1129,6 +1134,22 @@ impl Worker {
                 self.track_page(&client, offset).await?;
             }
             Input::Browse(name) if name == "Pistas" => self.track_page(&client, 0).await?,
+            Input::PlayVisible(id, shuffled, original) if id == current_id => {
+                if matches!(self.view, View::Tracks(_) | View::Favorites(..)) {
+                    let tracks = self.view.tracks().unwrap_or_default();
+                    if !tracks.is_empty() {
+                        self.audio.send(AudioCommand::SetShuffle(shuffled));
+                        let start = if shuffled {
+                            rand::random::<usize>() % tracks.len()
+                        } else {
+                            0
+                        };
+                        let tracks = tracks.into_iter().cloned().collect();
+                        self.play_tracks(tracks, start, original, false);
+                    }
+                }
+            }
+            Input::PlayVisible(..) => {}
             Input::TrackFilter(query, sort) => {
                 self.track_query = query.trim().into();
                 self.track_sort = sort;
@@ -3093,8 +3114,29 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let send = sender.clone();
+    let browse_timer = Timer::default();
     window.on_browse(move |view| {
-        let _ = send.send(Input::Browse(view.into()));
+        let view: String = view.into();
+        if matches!(
+            view.as_str(),
+            "back" | "forward" | "more" | "earlier" | "refresh"
+        ) {
+            browse_timer.stop();
+            let _ = send.send(Input::Browse(view));
+        } else {
+            let send = send.clone();
+            browse_timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(65),
+                move || {
+                    let _ = send.send(Input::Browse(view.clone()));
+                },
+            );
+        }
+    });
+    let send = sender.clone();
+    window.on_play_visible(move |id, shuffled, original| {
+        let _ = send.send(Input::PlayVisible(id, shuffled, original));
     });
     let send = sender.clone();
     window.on_filter_tracks(move |query, sort| {
@@ -3285,7 +3327,7 @@ fn main() -> anyhow::Result<()> {
     let weak = window.as_weak();
     window.on_adjust_volume(move |volume| {
         if let Some(window) = weak.upgrade() {
-            let volume = (volume.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            let volume = (volume.clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
             if window.get_volume() != volume {
                 window.set_volume(volume);
                 pending.set(Some((volume, Instant::now())));
@@ -3366,6 +3408,7 @@ fn main() -> anyhow::Result<()> {
         else {
             return;
         };
+        window.set_playback_loading(loading);
         window.set_playing(playing);
         window.set_has_song(song.is_some());
         let (format, detail) = song

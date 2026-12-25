@@ -3,7 +3,7 @@ import "fonts/Inter-Medium.ttf";
 import "fonts/Inter-SemiBold.ttf";
 import "fonts/Inter-Bold.ttf";
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { DiscoverItem, RequestAlbumPanel, RequestPage, SearchField } from "discovery.slint";
+import { DiscoverItem, RequestAlbumPanel, RequestPage, SearchField, TrackFilterBar } from "discovery.slint";
 export { DiscoverItem }
 import { SettingsPage } from "settings.slint";
 import { ConnectPanel } from "connect.slint";
@@ -129,6 +129,7 @@ export component PulseWindow inherits Window {
     in property <string> duration: "0:00";
     in property <float> progress;
     in property <bool> playing;
+    in property <bool> playback-loading;
     in property <bool> favorite;
     in-out property <bool> stream-only;
     in property <bool> grid;
@@ -239,6 +240,7 @@ export component PulseWindow inherits Window {
     callback spotlight-search(string);
     callback spotlight-play(string, int, bool);
     callback filter-tracks(string, int);
+    callback play-visible(int, bool, bool);
 
     function close-connection() {
         if (!root.busy) {
@@ -422,7 +424,7 @@ export component PulseWindow inherits Window {
                             text: root.busy ? "Cargando…" : root.status;
                             color: #fecaca; wrap: word-wrap;
                         }
-                        if !root.home && !root.collection && root.screen-title != "Favoritos" && root.screen-title != "Descargas" && root.screen-title != "Ajustes" && root.screen-title != "Solicitudes": Rectangle {
+                        if !root.home && !root.collection && root.screen-title != "Descargas" && root.screen-title != "Ajustes" && root.screen-title != "Solicitudes": Rectangle {
                             height: root.playlists-screen ? 68px : 48px;
                             Text {
                                 x: 0; y: 0;
@@ -480,27 +482,26 @@ export component PulseWindow inherits Window {
                             configure => { root.settings-tab = 1; root.browse("Ajustes"); }
                             job-action(id, action) => { root.request-action(id, action); }
                         }
-                        if root.screen-title == "Pistas": HorizontalLayout {
-                            height: 42px; spacing: 10px;
-                            tracks-query := LineEdit {
-                                height: 34px; placeholder-text: "Filtrar por título"; text: root.track-filter;
-                                accepted => { root.filter-tracks(self.text, tracks-sort.current-index); }
-                            }
-                            tracks-sort := ComboBox {
-                                width: 145px; height: 34px; model: ["Título A–Z", "Título Z–A", "Artista"]; current-index: root.track-sort;
-                                selected => { root.filter-tracks(tracks-query.text, self.current-index); }
-                            }
-                            Pill { height: 34px; label: "Filtrar"; activate => { root.filter-tracks(tracks-query.text, tracks-sort.current-index); } }
+                        if root.screen-title == "Favoritos" && root.favorite-count > 0: Text {
+                            height: 23px; font-size: 13px; color: #ffffff80;
+                            text: root.favorite-count + (root.favorite-count == 1 ? " canción" : " canciones");
                         }
-                        if root.screen-title == "Favoritos": Rectangle {
-                            height: 86px;
-                            Text { x: 0; y: 0; height: 36px; text: "Favoritos"; color: #ffffff; font-size: 30px; font-weight: 700; letter-spacing: -0.75px; }
-                            Text { x: 0; y: 40px; text: root.favorite-count + " canciones marcadas con ❤️"; color: #ffffff73; font-size: 14px; }
-                            if root.favorite-count > 0: Pill {
-                                width: 164px; x: parent.width - self.width; y: 8px; height: 36px; selected: true;
-                                label: "Reproducir todo"; icon: @image-url("icons/Play.svg");
-                                activate => { root.open-row(root.view-id, -1, root.stream-only, false); }
+                        if root.screen-title == "Pistas" || root.screen-title == "Favoritos": HorizontalLayout {
+                            height: 42px; alignment: start; spacing: 8px;
+                            Pill {
+                                width: 124px; height: 32px; selected: true; enabled: root.entries.length > 0;
+                                label: "Reproducir"; icon: @image-url("icons/Play.svg");
+                                activate => { root.play-visible(root.view-id, false, root.stream-only); }
                             }
+                            Pill {
+                                width: 114px; height: 32px; enabled: root.entries.length > 0;
+                                label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg");
+                                activate => { root.play-visible(root.view-id, true, root.stream-only); }
+                            }
+                        }
+                        if root.screen-title == "Pistas": TrackFilterBar {
+                            height: 47px; query: root.track-filter; selected-sort: root.track-sort;
+                            filter(query, order) => { root.filter-tracks(query, order); }
                         }
                         if root.screen-title == "Favoritos" && root.genres.length > 0: ScrollView {
                             height: 42px; vertical-stretch: 0;
@@ -786,19 +787,19 @@ export component PulseWindow inherits Window {
                     HorizontalLayout {
                         height: 22px; spacing: 8px; alignment: start;
                         Text {
-                            max-width: max(32px, parent.width - (root.quality-label == "" ? 0px : root.quality-detail == "" ? 61px : 122px));
+                            max-width: max(32px, parent.width - (root.quality-label == "" ? 0px : root.quality-detail == "" ? 65px : 137px));
                             text: root.now-title; font-size: root.has-song ? 13px : 12px;
                             font-weight: root.has-song ? 600 : 400; color: root.has-song ? #ffffff : #ffffff59;
                             overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                         }
                         if root.quality-label != "": Rectangle {
-                            width: root.quality-detail == "" ? 48px : 108px; height: 18px; border-radius: 4px; border-width: 1px;
+                            width: root.quality-detail == "" ? 54px : 124px; height: 21px; border-radius: 6px; border-width: 1px;
                             border-color: quality-hit.has-hover ? #ffffff40 : #ffffff1f;
                             background: quality-hit.has-hover ? #ffffff1f : #ffffff0f;
                             HorizontalLayout {
                                 height: parent.height; alignment: center; padding-left: 6px; padding-right: 6px; spacing: 4px;
-                                Text { text: root.quality-label; color: root.theme-accent; font-size: 9.5px; font-weight: 600; letter-spacing: 0.24px; vertical-alignment: center; }
-                                if root.quality-detail != "": Text { text: root.quality-detail; color: #ffffff8c; font-size: 9.5px; font-weight: 500; vertical-alignment: center; }
+                                Text { text: root.quality-label; color: root.theme-accent; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                if root.quality-detail != "": Text { text: root.quality-detail; color: #ffffff8c; font-size: 10.5px; font-weight: 500; vertical-alignment: center; }
                             }
                             quality-hit := TouchArea {
                                 mouse-cursor: pointer;
@@ -849,7 +850,13 @@ export component PulseWindow inherits Window {
                     x: 0; y: 12px; height: 36px; alignment: center; spacing: 16px;
                     IconButton { width: 15px; height: 36px; icon-size: 15px; label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg"); tint: root.shuffle ? root.theme-accent : #ffffff66; activate => { root.toggle-shuffle(); } }
                     IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Anterior"; enabled: root.has-song; icon: @image-url("icons/SkipBack.svg"); activate => { root.previous(); } }
-                    IconButton { prominent: true; enabled: root.has-song; label: root.playing ? "Pausar" : "Reproducir"; icon: root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg"); activate => { root.toggle(); } }
+                    IconButton {
+                        prominent: true; enabled: root.has-song;
+                        label: root.playback-loading ? "Cargando pista" : root.playing ? "Pausar" : "Reproducir";
+                        icon: root.playback-loading ? @image-url("icons/loader.svg")
+                            : root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg");
+                        activate => { if (!root.playback-loading) { root.toggle(); } }
+                    }
                     IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Siguiente"; enabled: root.has-song; icon: @image-url("icons/SkipForward.svg"); activate => { root.next(); } }
                     IconButton {
                         width: 15px; height: 36px; icon-size: 15px; label: "Repetir";
@@ -894,16 +901,16 @@ export component PulseWindow inherits Window {
                     Rectangle {
                         width: 106px; height: 28px;
                         IconButton {
-                            x: 0; y: 6px; width: 16px; label: root.volume > 0.001 ? "Silenciar" : "Restaurar volumen";
-                            icon: root.volume > 0.001 ? @image-url("icons/Volume2.svg") : @image-url("icons/volume-x.svg");
+                            x: 0; y: 6px; width: 16px; label: root.volume > 0 ? "Silenciar" : "Restaurar volumen";
+                            icon: root.volume > 0 ? @image-url("icons/Volume2.svg") : @image-url("icons/volume-x.svg");
                             tint: #ffffff80;
                             wheel(event) => {
                                 if (event.delta-y == 0px) { return reject; }
-                                root.adjust-volume(clamp(root.volume + (event.delta-y > 0px ? 0.04 : -0.04), 0, 1));
+                                root.adjust-volume(clamp(root.volume + clamp(event.delta-y / 60px, -2, 2) * 0.04, 0, 1));
                                 return accept;
                             }
                             activate => {
-                                if (root.volume > 0.001) { root.unmuted-volume = root.volume; root.adjust-volume(0); }
+                                if (root.volume > 0) { root.unmuted-volume = root.volume; root.adjust-volume(0); }
                                 else { root.adjust-volume(root.unmuted-volume); }
                             }
                         }
@@ -1193,7 +1200,10 @@ export component PulseWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: self.resting-top - 9px * (1 - root.spotlight-transition);
             opacity: root.spotlight-transition;
-            width: min(560px, parent.width - 48px); height: min(420px, parent.height - self.resting-top - 36px);
+            width: min(560px, parent.width - 48px);
+            height: root.spotlight-query == "" ? 72px : min(420px, parent.height - self.resting-top - 36px);
+            clip: true;
+            animate height { duration: 170ms; easing: ease-out; }
             border-radius: 16px; border-width: 1px; border-color: #ffffff25; background: #191921;
             TouchArea {}
             property <int> selected-row: 0;
@@ -1234,12 +1244,14 @@ export component PulseWindow inherits Window {
                             palette.selected-row = 0;
                             root.spotlight-message = self.query == "" ? "" : "Buscando…";
                             root.spotlight-rows = [];
+                            root.spotlight-art = [];
                             palette.queue-search();
                         }
                         accepted => { if (root.spotlight-open && root.spotlight-rows.length > 0) { root.spotlight-play(root.spotlight-query, palette.selected-row, root.stream-only); } }
                     }
                     if root.spotlight-message != "": Text { text: root.spotlight-message; color: #ffffffa6; font-size: 12px; }
                     results := ListView {
+                        vertical-stretch: 1;
                         for row[index] in root.spotlight-rows: Rectangle {
                             height: row.heading == "" ? 54px : 80px;
                             if row.heading != "": Text {

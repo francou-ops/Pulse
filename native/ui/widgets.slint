@@ -163,7 +163,7 @@ export component RangeBar inherits Rectangle {
         }
         scroll-event(event) => {
             if (!root.scrubbing && event.delta-y != 0px) {
-                root.commit(clamp(root.value + (event.delta-y > 0px ? 0.04 : -0.04), 0, 1));
+                root.commit(clamp(root.value + clamp(event.delta-y / 60px, -2, 2) * 0.04, 0, 1));
                 return accept;
             }
             return reject;
