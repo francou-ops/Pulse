@@ -186,12 +186,36 @@ export component PulseWindow inherits Window {
     }
 
     in-out property <bool> spotlight-open;
-    changed spotlight-open => { if (!self.spotlight-open && self.connected) { self.spotlight-backdrop = @image-url(""); shortcuts.focus(); } }
+    private property <float> spotlight-transition: spotlight-open ? 1 : 0;
+    animate spotlight-transition {
+        duration: root.spotlight-open ? 190ms : 145ms;
+        easing: ease-out;
+    }
+    spotlight-release := Timer {
+        running: false; interval: 155ms;
+        triggered => {
+            self.stop();
+            if (!root.spotlight-open) {
+                root.spotlight-rows = [];
+                root.spotlight-art = [];
+                root.spotlight-query = "";
+                root.spotlight-message = "";
+            }
+        }
+    }
+    changed spotlight-open => {
+        if (self.spotlight-open) {
+            spotlight-release.stop();
+        } else {
+            root.spotlight-search("");
+            spotlight-release.start();
+            if (self.connected) { shortcuts.focus(); }
+        }
+    }
     changed connected => { if (self.connected) { shortcuts.focus(); } }
     in-out property <string> spotlight-query;
     in-out property <[DiscoverItem]> spotlight-rows;
-    in property <[image]> spotlight-art;
-    in-out property <image> spotlight-backdrop;
+    in-out property <[image]> spotlight-art;
     in property <[DiscoverItem]> request-results;
     in property <[image]> request-covers;
     in-out property <string> request-query;
@@ -1160,25 +1184,30 @@ export component PulseWindow inherits Window {
             action(index, kind) => { root.request-result(index, kind); }
         }
     }
-    if root.connected && root.spotlight-open: Rectangle {
-        x: 0; y: 0; width: parent.width; height: parent.height; background: #0b0b0f;
-        Image { width: parent.width; height: parent.height; source: root.spotlight-backdrop; image-fit: fill; }
-        Rectangle { background: #00000080; }
-        TouchArea { clicked => { root.spotlight-open = false; shortcuts.focus(); } }
+    if root.connected && (root.spotlight-open || root.spotlight-transition > 0): Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        background: #08080c.with-alpha(0.78 * root.spotlight-transition);
+        TouchArea { enabled: root.spotlight-open; clicked => { root.spotlight-open = false; } }
         palette := Rectangle {
-            x: (parent.width - self.width) / 2; y: min(112px, parent.height / 6);
-            width: min(560px, parent.width - 48px); height: min(420px, parent.height - self.y - 36px);
+            property <length> resting-top: min(112px, parent.height / 6);
+            x: (parent.width - self.width) / 2;
+            y: self.resting-top - 9px * (1 - root.spotlight-transition);
+            opacity: root.spotlight-transition;
+            width: min(560px, parent.width - 48px); height: min(420px, parent.height - self.resting-top - 36px);
             border-radius: 16px; border-width: 1px; border-color: #ffffff25; background: #191921;
             TouchArea {}
             property <int> selected-row: 0;
             function queue-search() { search-delay.stop(); search-delay.start(); }
             search-delay := Timer {
                 interval: 220ms; running: false;
-                triggered => { self.stop(); root.spotlight-search(root.spotlight-query); }
+                triggered => {
+                    self.stop();
+                    if (root.spotlight-open) { root.spotlight-search(root.spotlight-query); }
+                }
             }
             FocusScope {
                 capture-key-pressed(event) => {
-                    if (event.text == Key.Escape) { root.spotlight-open = false; shortcuts.focus(); return accept; }
+                    if (event.text == Key.Escape) { root.spotlight-open = false; return accept; }
                     if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
                         palette.selected-row = clamp(palette.selected-row + (event.text == Key.DownArrow ? 1 : -1), 0, max(0, root.spotlight-rows.length - 1));
                         results.viewport-y = clamp(-palette.selected-row * 60px + 3 * 60px, min(0px, results.visible-height - results.viewport-height), 0px);
@@ -1190,14 +1219,24 @@ export component PulseWindow inherits Window {
                     padding: 14px; spacing: 8px;
                     SearchField {
                         height: 44px; placeholder: "Buscar artistas, álbumes o canciones"; query <=> root.spotlight-query;
-                        init => { root.spotlight-query = ""; root.spotlight-message = ""; root.spotlight-rows = []; self.focus-input(); }
+                        property <bool> open: root.spotlight-open;
+                        function prepare() {
+                            palette.selected-row = 0;
+                            root.spotlight-query = "";
+                            root.spotlight-message = "";
+                            root.spotlight-rows = [];
+                            root.spotlight-art = [];
+                            self.focus-input();
+                        }
+                        init => { self.prepare(); }
+                        changed open => { if (self.open) { self.prepare(); } }
                         edited => {
                             palette.selected-row = 0;
                             root.spotlight-message = self.query == "" ? "" : "Buscando…";
                             root.spotlight-rows = [];
                             palette.queue-search();
                         }
-                        accepted => { if (root.spotlight-rows.length > 0) { root.spotlight-play(root.spotlight-query, palette.selected-row, root.stream-only); } }
+                        accepted => { if (root.spotlight-open && root.spotlight-rows.length > 0) { root.spotlight-play(root.spotlight-query, palette.selected-row, root.stream-only); } }
                     }
                     if root.spotlight-message != "": Text { text: root.spotlight-message; color: #ffffffa6; font-size: 12px; }
                     results := ListView {
@@ -1221,7 +1260,7 @@ export component PulseWindow inherits Window {
                                     text: row.state != "" ? row.state : row.detail;
                                     color: row.state != "" ? #6ee7b7 : #ffffff80; font-size: 11px; horizontal-alignment: right; vertical-alignment: center;
                                 }
-                                pick := TouchArea { mouse-cursor: pointer; clicked => { root.spotlight-play(root.spotlight-query, index, root.stream-only); } }
+                                pick := TouchArea { enabled: root.spotlight-open; mouse-cursor: pointer; clicked => { root.spotlight-play(root.spotlight-query, index, root.stream-only); } }
                             }
                         }
                     }

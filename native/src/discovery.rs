@@ -711,7 +711,7 @@ impl Worker {
             let art = ModelRc::new(VecModel::from(vec![slint::Image::default(); count]));
             let rows = ModelRc::new(VecModel::from(rows));
             if let Some(query) = query {
-                if window.get_spotlight_query().as_str() != query {
+                if !window.get_spotlight_open() || window.get_spotlight_query().as_str() != query {
                     return;
                 }
                 window.set_spotlight_rows(rows);

@@ -3115,26 +3115,7 @@ fn main() -> anyhow::Result<()> {
     let weak = window.as_weak();
     window.on_toggle_spotlight(move || {
         let Some(window) = weak.upgrade() else { return };
-        if window.get_spotlight_open() {
-            window.set_spotlight_open(false);
-            return;
-        }
-        // Keep one small, blurred image while the palette is open.
-        if let Ok(frame) = window.window().take_snapshot() {
-            let width = frame.width();
-            let height = frame.height();
-            if width > 0 && height > 0 {
-                let mut thumbnail = image::RgbaImage::new(240, 150);
-                let pixels = frame.as_slice();
-                for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
-                    let source = pixels[(y * height / 150 * width + x * width / 240) as usize];
-                    *pixel = image::Rgba([source.r, source.g, source.b, 255]);
-                }
-                window
-                    .set_spotlight_backdrop(to_slint_image(image::imageops::blur(&thumbnail, 2.1)));
-            }
-        }
-        window.set_spotlight_open(true);
+        window.set_spotlight_open(!window.get_spotlight_open());
     });
     let send = sender.clone();
     window.on_spotlight_search(move |query| {
