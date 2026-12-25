@@ -290,7 +290,7 @@ export component TrackRow inherits Rectangle {
             text: (root.entry.downloaded ? "✓ " : "") + root.entry.title;
             color: root.current ? root.accent : #ffffffe6; font-size: 14px; font-weight: 500; height: 20px; overflow: elide;
         }
-        Text { text: root.entry.subtitle; color: #ffffff73; font-size: 12px; height: 16px; overflow: elide; }
+        Text { text: root.entry.subtitle + (root.entry.downloaded ? " · Descargada" : ""); color: #ffffff73; font-size: 12px; height: 16px; overflow: elide; }
     }
     add := IconButton {
         x: parent.width - 176px; y: 13px;
@@ -359,7 +359,7 @@ export component ActivityCard inherits Rectangle {
     callback action(string, string);
     private property <bool> expanded;
     private property <bool> confirm-removal;
-    out property <length> card-height: expanded ? (job.id != "" ? 138px : 96px) : progress >= 0 ? 84px : 72px;
+    out property <length> card-height: expanded ? (job.id != "" ? 138px : 96px) : progress >= 0 ? 104px : 72px;
     height: card-height;
     border-radius: 12px; border-width: 1px; border-color: #ffffff0f;
     background: area.has-hover ? #ffffff0f : #ffffff08;
@@ -377,7 +377,7 @@ export component ActivityCard inherits Rectangle {
             height: 5px; border-radius: 3px; background: #ffffff1a;
             Rectangle { x: 0; width: parent.width * clamp(root.progress, 0, 1); border-radius: 3px; background: root.accent; }
         }
-        if root.expanded && root.job.detail != "": Text {
+        if root.job.detail != "" && (root.expanded || root.progress >= 0): Text {
             text: root.job.detail; color: #ffffff8c; font-size: 12px; overflow: elide;
         }
         if root.expanded && root.job.id != "": HorizontalLayout {

@@ -4,6 +4,7 @@ mod audio;
 mod cache;
 #[path = "../../src-tauri/src/config.rs"]
 mod config;
+mod discovery;
 #[path = "../../src-tauri/src/downloads.rs"]
 mod downloads;
 #[path = "../../src-tauri/src/media.rs"]
@@ -14,6 +15,7 @@ mod models;
 mod music_req;
 mod plex;
 mod plex_auth;
+use discovery::DiscoveryCover;
 mod session;
 #[path = "../../src-tauri/src/subsonic.rs"]
 mod subsonic;
@@ -138,6 +140,22 @@ impl Library {
     }
 }
 
+enum SearchHit {
+    Artist(Artist),
+    Album(Album),
+    Track(Song),
+}
+
+impl SearchHit {
+    fn cover(&self) -> Option<String> {
+        match self {
+            Self::Artist(item) => item.cover_art.clone(),
+            Self::Album(item) => item.cover_art.clone(),
+            Self::Track(item) => item.cover_art.clone(),
+        }
+    }
+}
+
 enum Input {
     Connect(Server, String),
     StartPlex,
@@ -149,7 +167,10 @@ enum Input {
     Search(String),
     TrackFilter(String, i32),
     Spotlight(String),
-    SpotlightReady(String, Result<Vec<Song>, String>),
+    SpotlightReady(u64, String, Result<models::SearchResults, String>),
+    RequestSearch(String, bool),
+    RequestResult(i32, String),
+    RequestBack,
     SpotlightPlay(String, usize, bool),
     Open(i32, usize, bool, bool),
     Favorite,
@@ -192,7 +213,6 @@ enum View {
     Downloads(Vec<Song>),
     Playlists(Vec<Playlist>),
     Catalog(Vec<MusicReqSearchItem>),
-    Jobs(Vec<LibraryRowData>),
 }
 
 #[derive(Clone)]
@@ -274,10 +294,6 @@ impl View {
                 .iter()
                 .map(|i| row(&i.title, &format!("{} · Solicitar", i.artist)))
                 .collect(),
-            Self::Jobs(jobs) => jobs
-                .iter()
-                .map(|job| row(&job.title, &job.subtitle))
-                .collect(),
             _ => Vec::new(),
         }
     }
@@ -333,7 +349,14 @@ struct Worker {
     navigation_section: String,
     track_query: String,
     track_sort: i32,
-    spotlight: Vec<Song>,
+    spotlight: Vec<SearchHit>,
+    discovery: Vec<MusicReqSearchItem>,
+    discovery_album: String,
+    discovery_query: String,
+    discovery_album_mode: bool,
+    pending_requests: std::collections::HashMap<(String, String, String), Instant>,
+    discovery_generation: Arc<AtomicI32>,
+    spotlight_generation: Arc<AtomicI32>,
     spotlight_query: String,
     relay: music_req::MusicReqClient,
     relay_url: String,
@@ -637,6 +660,18 @@ impl Worker {
         self.queued_downloads = downloads;
         self.library = Some(library);
         self.playlists.clear();
+        self.discovery.clear();
+        self.pending_requests.clear();
+        self.spotlight.clear();
+        self.discovery_generation.fetch_add(1, Ordering::Relaxed);
+        self.spotlight_generation.fetch_add(1, Ordering::Relaxed);
+        let _ = self.window.upgrade_in_event_loop(|window| {
+            window.set_request_results(ModelRc::default());
+            window.set_request_covers(ModelRc::default());
+            window.set_request_query("".into());
+            window.set_request_album("".into());
+            window.set_spotlight_open(false);
+        });
         self.display_playlist_options();
         self.home_requests.clear();
         self.back.clear();
@@ -865,19 +900,10 @@ impl Worker {
                     .map(|store| store.list().into_iter().map(|track| track.song).collect())
                     .unwrap_or_default(),
             ),
-            "Solicitudes" if !self.relay_url.is_empty() => View::Jobs(
-                self.relay
-                    .list_jobs(&self.relay_url)
-                    .await?
-                    .into_iter()
-                    .map(|job| LibraryRowData {
-                        title: job.title,
-                        subtitle: format!("{} · {} · {:.0}%", job.artist, job.status, job.progress),
-                        song: None,
-                    })
-                    .collect(),
-            ),
-            "Solicitudes" => View::Empty,
+            "Solicitudes" => {
+                self.poll_requests();
+                View::Empty
+            }
             _ => return Ok(()),
         };
         self.remote_pages = name == "Álbumes";
@@ -1077,45 +1103,142 @@ impl Worker {
             Input::Spotlight(query) => {
                 self.spotlight_query = query.clone();
                 self.spotlight.clear();
+                self.spotlight_generation.fetch_add(1, Ordering::Relaxed);
                 let input = self.input.clone();
+                let epoch = self.account_epoch;
                 if !query.trim().is_empty() {
                     tokio::spawn(async move {
-                        let result = client.search(query.trim()).await;
-                        let _ = input.send(Input::SpotlightReady(query, result));
+                        let result = match client {
+                            Library::Navidrome(client) => client.search(query.trim()).await,
+                            Library::Plex(client) => client.library_search(query.trim()).await,
+                        };
+                        let _ = input.send(Input::SpotlightReady(epoch, query, result));
                     });
                 }
             }
-            Input::SpotlightReady(query, result) => {
-                if self.spotlight_query == query {
-                    let (songs, message) = match result {
-                        Ok(songs) if songs.is_empty() => (songs, "Sin resultados".into()),
-                        Ok(songs) => (songs, String::new()),
-                        Err(error) => (Vec::new(), error),
+            Input::SpotlightReady(epoch, query, result) => {
+                if epoch == self.account_epoch && self.spotlight_query == query {
+                    let message = match result {
+                        Ok(results) => {
+                            self.spotlight = results
+                                .artists
+                                .into_iter()
+                                .map(SearchHit::Artist)
+                                .chain(results.albums.into_iter().map(SearchHit::Album))
+                                .chain(results.songs.into_iter().map(SearchHit::Track))
+                                .collect();
+                            if self.spotlight.is_empty() {
+                                "Sin resultados".into()
+                            } else {
+                                String::new()
+                            }
+                        }
+                        Err(error) => error,
                     };
-                    let rows: Vec<_> = songs
+                    let store = client.playback().downloads();
+                    let mut last = "";
+                    let rows: Vec<_> = self
+                        .spotlight
                         .iter()
-                        .map(|song| QueueRow {
-                            title: song.title.as_str().into(),
-                            artist: song.artist.as_str().into(),
+                        .map(|hit| {
+                            let (section, title, subtitle, detail, state) = match hit {
+                                SearchHit::Artist(item) => (
+                                    "ARTISTAS",
+                                    item.name.clone(),
+                                    format!("{} álbumes", item.album_count),
+                                    String::new(),
+                                    "",
+                                ),
+                                SearchHit::Album(item) => (
+                                    "ÁLBUMES",
+                                    item.name.clone(),
+                                    item.artist.clone(),
+                                    item.year.map(|year| year.to_string()).unwrap_or_default(),
+                                    "",
+                                ),
+                                SearchHit::Track(item) => (
+                                    "EN TU BIBLIOTECA",
+                                    item.title.clone(),
+                                    format!("{} · {}", item.artist, item.album),
+                                    clock(f64::from(item.duration)),
+                                    if store
+                                        .as_ref()
+                                        .is_some_and(|store| store.get(&item.id).is_some())
+                                    {
+                                        "Descargada"
+                                    } else {
+                                        ""
+                                    },
+                                ),
+                            };
+                            let heading = if section == last { "" } else { section };
+                            last = section;
+                            DiscoverItem {
+                                title: title.into(),
+                                subtitle: subtitle.into(),
+                                detail: detail.into(),
+                                heading: heading.into(),
+                                state: state.into(),
+                            }
                         })
                         .collect();
-                    self.spotlight = songs;
-                    let _ = self.window.upgrade_in_event_loop(move |window| {
-                        if window.get_spotlight_query().as_str() == query {
-                            window.set_spotlight_rows(ModelRc::new(VecModel::from(rows)));
-                            window.set_spotlight_message(message.into());
-                        }
-                    });
+                    let covers = self
+                        .spotlight
+                        .iter()
+                        .map(|hit| hit.cover().map(DiscoveryCover::Library))
+                        .collect();
+                    self.show_discovery(Some(query), rows, covers, message);
                 }
             }
             Input::SpotlightPlay(query, index, original) => {
-                if self.spotlight_query == query && index < self.spotlight.len() {
-                    self.play_tracks(self.spotlight.clone(), index, original, false);
+                if self.spotlight_query == query {
+                    match self.spotlight.get(index) {
+                        Some(SearchHit::Artist(artist)) => {
+                            let title = artist.name.clone();
+                            let albums = client.artist(&artist.id).await?;
+                            self.open_search_view(View::Albums(albums), "Artistas", &title);
+                        }
+                        Some(SearchHit::Album(album)) => {
+                            let title = album.name.clone();
+                            let songs = client.album(&album.id).await?;
+                            let view = View::Collection {
+                                cover: album.cover_art.clone(),
+                                description: album.artist.clone(),
+                                songs,
+                                playlist: false,
+                            };
+                            self.open_search_view(view, "Álbumes", &title);
+                        }
+                        Some(SearchHit::Track(song)) => {
+                            let id = song.id.clone();
+                            let queue: Vec<_> = self
+                                .spotlight
+                                .iter()
+                                .filter_map(|item| {
+                                    if let SearchHit::Track(song) = item {
+                                        Some(song.clone())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            if let Some(index) = queue.iter().position(|song| song.id == id) {
+                                self.play_tracks(queue, index, original, false);
+                            }
+                        }
+                        None => return Ok(()),
+                    }
                     let _ = self
                         .window
                         .upgrade_in_event_loop(|window| window.set_spotlight_open(false));
                 }
             }
+            Input::RequestSearch(query, albums) => self.find_requests(query, albums).await?,
+            Input::RequestBack => {
+                self.find_requests(self.discovery_query.clone(), self.discovery_album_mode)
+                    .await?
+            }
+            Input::RequestResult(index, action) => self.request_result(index, &action).await?,
             Input::Browse(name) if name == "more" || name == "earlier" => {
                 let backwards = name == "earlier";
                 if self.remote_pages {
@@ -1306,6 +1429,7 @@ impl Worker {
                     .map_err(|error| error.to_string())?;
                 self.relay_url = url.clone();
                 self.home_requests.clear();
+                self.pending_requests.clear();
                 self.requests_loading = false;
                 self.publish_activity();
                 self.update_request_art();
@@ -1380,6 +1504,18 @@ impl Worker {
                     window.set_local_title("".into());
                 });
                 if result.is_ok() {
+                    let downloaded_id = id.clone();
+                    let _ = self.window.upgrade_in_event_loop(move |window| {
+                        let rows = window.get_entries();
+                        for index in 0..rows.row_count() {
+                            if let Some(mut row) = rows.row_data(index) {
+                                if row.song_id.as_str() == downloaded_id {
+                                    row.downloaded = true;
+                                    rows.set_row_data(index, row);
+                                }
+                            }
+                        }
+                    });
                     self.queued_downloads.retain(|song| song.id != id);
                     self.attempted_downloads.remove(&id);
                     self.remember_downloads()?;
@@ -1712,6 +1848,7 @@ impl Worker {
     }
 
     fn publish_activity(&self) {
+        self.refresh_discovery_status();
         let mut jobs: Vec<_> = self.home_requests.iter().collect();
         jobs.sort_by_key(|job| request_order(&job.status));
         let running = jobs
@@ -2754,6 +2891,13 @@ fn main() -> anyhow::Result<()> {
         track_query: String::new(),
         track_sort: 0,
         spotlight: Vec::new(),
+        discovery: Vec::new(),
+        discovery_album: String::new(),
+        discovery_query: String::new(),
+        discovery_album_mode: false,
+        pending_requests: Default::default(),
+        discovery_generation: Arc::new(AtomicI32::new(0)),
+        spotlight_generation: Arc::new(AtomicI32::new(0)),
         spotlight_query: String::new(),
         back: Vec::new(),
         forward: Vec::new(),
@@ -2810,6 +2954,42 @@ fn main() -> anyhow::Result<()> {
     let send = sender.clone();
     window.on_filter_tracks(move |query, sort| {
         let _ = send.send(Input::TrackFilter(query.into(), sort));
+    });
+    let send = sender.clone();
+    window.on_request_search(move |query, albums| {
+        let _ = send.send(Input::RequestSearch(query.into(), albums));
+    });
+    let send = sender.clone();
+    window.on_request_result(move |index, action| {
+        let _ = send.send(Input::RequestResult(index, action.into()));
+    });
+    let send = sender.clone();
+    window.on_request_back(move || {
+        let _ = send.send(Input::RequestBack);
+    });
+    let weak = window.as_weak();
+    window.on_toggle_spotlight(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if window.get_spotlight_open() {
+            window.set_spotlight_open(false);
+            return;
+        }
+        // Keep one small, blurred image while the palette is open.
+        if let Ok(frame) = window.window().take_snapshot() {
+            let width = frame.width();
+            let height = frame.height();
+            if width > 0 && height > 0 {
+                let mut thumbnail = image::RgbaImage::new(240, 150);
+                let pixels = frame.as_slice();
+                for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
+                    let source = pixels[(y * height / 150 * width + x * width / 240) as usize];
+                    *pixel = image::Rgba([source.r, source.g, source.b, 255]);
+                }
+                window
+                    .set_spotlight_backdrop(to_slint_image(image::imageops::blur(&thumbnail, 2.1)));
+            }
+        }
+        window.set_spotlight_open(true);
     });
     let send = sender.clone();
     window.on_spotlight_search(move |query| {
@@ -2962,7 +3142,11 @@ fn main() -> anyhow::Result<()> {
     let weak = window.as_weak();
     request_timer.start(TimerMode::Repeated, Duration::from_secs(4), move || {
         if let Some(window) = weak.upgrade() {
-            if window.get_request_enabled() && (window.get_home() || window.get_activity_open()) {
+            if window.get_request_enabled()
+                && (window.get_home()
+                    || window.get_activity_open()
+                    || window.get_screen_title() == "Solicitudes")
+            {
                 let _ = send.send(Input::PollRequests);
             }
         }

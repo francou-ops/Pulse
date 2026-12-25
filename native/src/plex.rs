@@ -110,20 +110,7 @@ impl Plex {
         .map_err(|_| "Respuesta de álbumes de Plex inválida")?;
         Ok(items(&response, "Metadata")
             .iter()
-            .filter_map(|value| {
-                Some(Album {
-                    id: field(value, "ratingKey")?,
-                    name: field(value, "title")?,
-                    artist: field(value, "parentTitle").unwrap_or_default(),
-                    artist_id: field(value, "parentRatingKey"),
-                    cover_art: field(value, "thumb"),
-                    song_count: 0,
-                    duration: 0,
-                    year: number(value, "year"),
-                    genre: None,
-                    starred: rating(value),
-                })
-            })
+            .filter_map(parse_album)
             .collect())
     }
 
@@ -133,15 +120,7 @@ impl Plex {
             .await?;
         Ok(items(&response, "Metadata")
             .iter()
-            .filter_map(|value| {
-                Some(crate::models::Artist {
-                    id: field(value, "ratingKey")?,
-                    name: field(value, "title")?,
-                    cover_art: field(value, "thumb"),
-                    album_count: number(value, "childCount").unwrap_or(0),
-                    starred: rating(value),
-                })
-            })
+            .filter_map(parse_artist)
             .collect())
     }
 
@@ -195,6 +174,72 @@ impl Plex {
             .iter()
             .filter_map(song)
             .collect())
+    }
+
+    pub async fn library_search(
+        &self,
+        query: &str,
+    ) -> Result<crate::models::SearchResults, String> {
+        let (artists, albums, songs) = tokio::try_join!(
+            self.search_type(8, "title", query),
+            self.search_type(9, "title", query),
+            self.search_type(10, "title", query),
+        )?;
+        let artists: Vec<_> = items(&artists, "Metadata")
+            .iter()
+            .filter_map(parse_artist)
+            .take(6)
+            .collect();
+        let mut albums: Vec<_> = items(&albums, "Metadata")
+            .iter()
+            .filter_map(parse_album)
+            .take(8)
+            .collect();
+        let mut songs: Vec<_> = items(&songs, "Metadata")
+            .iter()
+            .filter_map(song)
+            .take(15)
+            .collect();
+        if let Some(artist) = artists.first() {
+            let (artist_albums, artist_tracks) = tokio::join!(
+                self.artist_albums(&artist.id),
+                self.search_type(10, "artist.id", &artist.id)
+            );
+            for album in artist_albums.unwrap_or_default().into_iter().take(8) {
+                if albums.len() < 8 && !albums.iter().any(|entry| entry.id == album.id) {
+                    albums.push(album);
+                }
+            }
+            if let Ok(tracks) = artist_tracks {
+                for track in items(&tracks, "Metadata").iter().filter_map(song) {
+                    if songs.len() < 15 && !songs.iter().any(|entry| entry.id == track.id) {
+                        songs.push(track);
+                    }
+                }
+            }
+        }
+        Ok(crate::models::SearchResults {
+            songs,
+            albums,
+            artists,
+        })
+    }
+
+    async fn search_type(&self, kind: u32, field: &str, query: &str) -> Result<Value, String> {
+        let path = format!("/library/sections/{}/all?type={kind}", self.section);
+        Self::send(
+            self.request(&path)?
+                .timeout(Duration::from_secs(8))
+                .query(&[
+                    (field, query),
+                    ("X-Plex-Container-Start", "0"),
+                    ("X-Plex-Container-Size", "20"),
+                ]),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|_| "Respuesta de búsqueda de Plex inválida".into())
     }
 
     pub async fn track_page(
@@ -478,6 +523,31 @@ fn song(value: &Value) -> Option<Song> {
         sampling_rate: None,
         bit_depth: None,
         genre: None,
+        starred: rating(value),
+    })
+}
+
+fn parse_album(value: &Value) -> Option<Album> {
+    Some(Album {
+        id: field(value, "ratingKey")?,
+        name: field(value, "title")?,
+        artist: field(value, "parentTitle").unwrap_or_default(),
+        artist_id: field(value, "parentRatingKey"),
+        cover_art: field(value, "thumb"),
+        song_count: 0,
+        duration: 0,
+        year: number(value, "year"),
+        genre: None,
+        starred: rating(value),
+    })
+}
+
+fn parse_artist(value: &Value) -> Option<crate::models::Artist> {
+    Some(crate::models::Artist {
+        id: field(value, "ratingKey")?,
+        name: field(value, "title")?,
+        cover_art: field(value, "thumb"),
+        album_count: number(value, "childCount").unwrap_or(0),
         starred: rating(value),
     })
 }

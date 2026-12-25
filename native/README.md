@@ -20,7 +20,9 @@ GitHub Actions genera un DMG para Apple Silicon. Arrastra **Pulse Native.app** a
 
 - Ajustes reúne las preferencias de reproducción, la conexión a la biblioteca, Music Request y el tamaño de la caché. Cerrar sesión conserva las descargas y la posición guardada por cuenta.
 
-- Pistas permite filtrar por título y cambiar el orden. Plex ordena en el servidor y Navidrome ordena cada página de búsqueda. ⌘K abre la búsqueda rápida y Espacio controla la reproducción fuera de los campos de texto.
+- Pistas permite filtrar por título y cambiar el orden. Plex ordena en el servidor y Navidrome ordena cada página de búsqueda. ⌘K abre la búsqueda rápida de artistas, álbumes y pistas y Espacio controla la reproducción fuera de los campos de texto.
+
+- Pedir busca canciones y álbumes en Music Request con carátulas, vista de pistas por álbum y acceso al catálogo por artista. Distingue las copias locales de los elementos presentes en la biblioteca del servicio y muestra el avance, la velocidad y el tiempo restante cuando la API los comunica.
 
 ## Plex
 

@@ -1,0 +1,158 @@
+import { ScrollView } from "std-widgets.slint";
+import { ActivityCard, Cover, IconButton, Pill, RequestPreview } from "widgets.slint";
+
+export struct DiscoverItem { title: string, subtitle: string, detail: string, state: string, heading: string }
+
+export component SearchField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> query <=> field.text;
+    callback edited();
+    callback accepted();
+    public function focus-input() { field.focus(); }
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: field.has-focus ? #ffffff38 : #ffffff16;
+    background: #15151d;
+    Image { x: 14px; width: 16px; height: 16px; source: @image-url("icons/Search.svg"); colorize: #ffffff78; }
+    if root.query == "": Text {
+        x: 42px; width: parent.width - 80px; height: parent.height;
+        text: root.placeholder; color: #ffffff65; font-size: 14px; vertical-alignment: center;
+    }
+    field := TextInput {
+        x: 42px; y: 0; width: parent.width - 84px; height: parent.height;
+        single-line: true; color: #f4f4f6; font-size: 14px; vertical-alignment: center;
+        selection-background-color: #4c475c;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+    }
+    if root.query != "": IconButton {
+        x: parent.width - 36px; y: (parent.height - self.height) / 2; label: "Borrar búsqueda";
+        icon: @image-url("icons/x.svg"); activate => { root.query = ""; root.edited(); field.focus(); }
+    }
+}
+
+component RequestCard inherits Rectangle {
+    in property <DiscoverItem> result;
+    in property <image> artwork;
+    callback action(string);
+    border-radius: 14px; border-width: 1px; border-color: #ffffff13; background: #14141c;
+    Cover {
+        x: 11px; y: 11px; width: 51px; height: 51px; radius: 10px; artwork: root.artwork;
+        if root.artwork.width == 0: Image {
+            width: 18px; height: 18px; source: @image-url("icons/Disc3.svg"); colorize: #ffffff55;
+        }
+        TouchArea { mouse-cursor: pointer; clicked => { root.action("album"); } }
+    }
+    VerticalLayout {
+        x: 73px; y: 9px; width: max(1px, parent.width - 200px); height: parent.height - 18px;
+        alignment: center; spacing: 3px;
+        Rectangle {
+            height: 18px;
+            Text { text: root.result.title; color: #f4f4f6; font-size: 13px; font-weight: 600; overflow: elide; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.action("album"); } }
+        }
+        Rectangle {
+            height: 16px;
+            Text { text: root.result.subtitle; color: artist.has-hover ? #ffffff : #ffffff99; font-size: 12px; overflow: elide; }
+            artist := TouchArea { mouse-cursor: pointer; clicked => { root.action("artist"); } }
+        }
+        Text { text: root.result.detail; color: #ffffff75; font-size: 10.5px; overflow: elide; }
+    }
+    if root.result.state == "": Pill {
+        x: parent.width - 118px; y: (parent.height - self.height) / 2; width: 106px; height: 30px;
+        label: "Descargar"; icon: @image-url("icons/Download.svg"); selected: true;
+        activate => { root.action("download"); }
+    }
+    if root.result.state != "": Text {
+        x: parent.width - 118px; width: 106px; height: parent.height;
+        text: root.result.state; color: #6ee7b7; font-size: 11px; font-weight: 600;
+        horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+    }
+}
+
+export component RequestPage inherits Rectangle {
+    in property <bool> enabled;
+    in property <color> accent;
+    in-out property <bool> albums;
+    in-out property <string> query;
+    in property <string> album;
+    in property <string> message;
+    in property <string> activity-error;
+    in property <[DiscoverItem]> results;
+    in property <[image]> covers;
+    in property <[RequestPreview]> jobs;
+    callback search(string, bool);
+    callback result-action(int, string);
+    callback back();
+    callback activity();
+    callback refresh();
+    callback configure();
+    callback job-action(string, string);
+
+    debounce := Timer { running: false; interval: 300ms; triggered => { self.stop(); root.search(root.query, root.albums); } }
+    scroll := ScrollView {
+        width: parent.width; height: parent.height;
+        horizontal-scrollbar-policy: always-off;
+        viewport-width: self.visible-width;
+        viewport-height: max(self.visible-height, body.preferred-height);
+        body := VerticalLayout {
+            y: 0; width: scroll.visible-width; height: self.preferred-height;
+            spacing: 14px; padding-bottom: 20px; alignment: start;
+            HorizontalLayout {
+                height: 46px; spacing: 8px;
+                Text { text: "Pedir"; color: #ffffff; font-size: 30px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                Pill { label: "Actividad"; icon: @image-url("icons/Download.svg"); width: 112px; height: 32px; activate => { root.activity(); } }
+            }
+            if !root.enabled: Text { text: "Conecta Music Request para pedir canciones y álbumes."; color: #ffffff99; font-size: 13px; }
+            if !root.enabled: HorizontalLayout {
+                alignment: start;
+                Pill { label: "Configurar Music Request"; height: 34px; selected: true; activate => { root.configure(); } }
+            }
+            if root.enabled: HorizontalLayout {
+                height: 34px; spacing: 8px; alignment: start;
+                Pill { label: "Canciones"; width: 104px; height: 32px; selected: !root.albums; activate => { root.albums = false; debounce.stop(); root.search(root.query, false); } }
+                Pill { label: "Álbumes"; width: 96px; height: 32px; selected: root.albums; activate => { root.albums = true; debounce.stop(); root.search(root.query, true); } }
+            }
+            if root.enabled: SearchField {
+                height: 44px; placeholder: root.albums ? "Buscar álbum o artista" : "Buscar canción o artista"; query <=> root.query;
+                edited => { debounce.restart(); }
+                accepted => { debounce.stop(); root.search(root.query, root.albums); }
+            }
+            if root.album != "": HorizontalLayout {
+                height: 34px; spacing: 10px;
+                Pill { label: "Volver"; width: 78px; height: 30px; activate => { root.back(); } }
+                Text { text: root.album; font-size: 19px; font-weight: 600; color: #ffffff; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            }
+            if root.message != "": Text { text: root.message; color: #ffffffa6; font-size: 13px; wrap: word-wrap; }
+            if root.results.length > 0: Text {
+                text: (root.album == "" ? "Resultados" : "Pistas") + " (" + root.results.length + ")";
+                color: #ffffffb3; font-weight: 600; font-size: 13px;
+            }
+            for pair in floor((root.results.length + 1) / 2): Rectangle {
+                height: 73px;
+                for col in 2: Rectangle {
+                    width: (parent.width - 10px) / 2; x: col * (self.width + 10px);
+                    if pair * 2 + col < root.results.length: RequestCard {
+                        result: root.results[pair * 2 + col]; artwork: root.covers[pair * 2 + col];
+                        action(kind) => { root.result-action(pair * 2 + col, kind); }
+                    }
+                }
+            }
+            if root.enabled: Rectangle { height: 1px; background: #ffffff15; }
+            if root.enabled: HorizontalLayout {
+                height: 40px;
+                Text { text: "Descargas"; color: #ffffff; font-size: 18px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                Pill { label: "Actualizar"; width: 112px; height: 32px; icon: @image-url("icons/refresh-cw.svg"); activate => { root.refresh(); } }
+            }
+            if root.enabled && root.activity-error != "": Text { text: root.activity-error; color: #fda4af; font-size: 12px; wrap: word-wrap; }
+            if root.enabled && root.jobs.length == 0: Rectangle {
+                height: 70px; border-radius: 12px; border-width: 1px; border-color: #ffffff14;
+                Text { text: "No hay descargas activas ni recientes"; color: #ffffff70; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            for job in root.jobs: ActivityCard {
+                job: job; accent: root.accent;
+                action(id, action) => { root.job-action(id, action); }
+            }
+        }
+    }
+}
