@@ -44,6 +44,11 @@ impl Session {
             .transpose()
     }
 
+    pub fn remove(&self, key: &str) -> anyhow::Result<()> {
+        self.0.execute("DELETE FROM session WHERE key=?1", [key])?;
+        Ok(())
+    }
+
     pub fn set(&self, key: &str, value: &impl Serialize) -> anyhow::Result<()> {
         let json = serde_json::to_string(value)?;
         self.0.execute(

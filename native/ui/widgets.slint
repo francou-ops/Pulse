@@ -1,6 +1,6 @@
 import { Button, ListView } from "std-widgets.slint";
 
-export struct LibraryRow { title: string, subtitle: string, artwork: image, song-id: string, duration: string, starred: bool, downloaded: bool }
+export struct LibraryRow { title: string, subtitle: string, song-id: string, duration: string, starred: bool, downloaded: bool }
 export struct RequestPreview { id: string, title: string, artist: string, status: string, detail: string, progress: float, failed: bool, active: bool }
 export struct PlaylistOption { id: string, name: string }
 
@@ -49,6 +49,7 @@ export component Cover inherits Rectangle {
 
 export component AlbumCard inherits Rectangle {
     in property <LibraryRow> entry;
+    in property <image> artwork;
     in property <int> generation;
     in property <int> index;
     in property <bool> can-play;
@@ -57,14 +58,17 @@ export component AlbumCard inherits Rectangle {
     border-radius: 16px;
     background: hit.has-hover || play-hover.has-hover ? #ffffff0d : transparent;
     animate background { duration: 150ms; }
-    init => { root.request-cover(); }
-    changed generation => { root.request-cover(); }
-    changed index => { root.request-cover(); }
+    cover-delay := Timer {
+        interval: 48ms; running: true;
+        triggered => { self.stop(); root.request-cover(); }
+    }
+    changed generation => { cover-delay.restart(); }
+    changed index => { cover-delay.restart(); }
     VerticalLayout {
         padding: 8px;
         Cover {
             width: parent.width - 16px; height: self.width;
-            artwork: root.entry.artwork;
+            artwork: root.artwork;
         }
         VerticalLayout {
             padding-top: 10px; padding-left: 2px; padding-right: 2px;
@@ -222,6 +226,7 @@ export component QualityOption inherits Rectangle {
 
 export component TrackRow inherits Rectangle {
     in property <LibraryRow> entry;
+    in property <image> artwork;
     in property <int> generation;
     in property <int> index;
     in property <bool> current;
@@ -240,9 +245,12 @@ export component TrackRow inherits Rectangle {
     border-radius: 12px;
     background: current ? #ffffff14 : hovered ? #ffffff0d : transparent;
     animate background { duration: 150ms; }
-    init => { root.request-cover(); }
-    changed generation => { root.request-cover(); }
-    changed index => { root.request-cover(); }
+    cover-delay := Timer {
+        interval: 48ms; running: true;
+        triggered => { self.stop(); root.request-cover(); }
+    }
+    changed generation => { cover-delay.restart(); }
+    changed index => { cover-delay.restart(); }
     area := TouchArea {
         mouse-cursor: pointer;
         double-clicked => { root.play(); }
@@ -254,7 +262,7 @@ export component TrackRow inherits Rectangle {
         }
     }
     Cover {
-        x: 12px; y: 9px; width: 36px; height: 36px; radius: 9px; artwork: root.entry.artwork;
+        x: 12px; y: 9px; width: 36px; height: 36px; radius: 9px; artwork: root.artwork;
         Rectangle {
             border-radius: 9px;
             background: #00000080;
@@ -382,4 +390,3 @@ export component ActivityCard inherits Rectangle {
         }
     }
 }
-

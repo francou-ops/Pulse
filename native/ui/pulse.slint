@@ -1,10 +1,15 @@
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Medium.ttf";
+import "fonts/Inter-SemiBold.ttf";
+import "fonts/Inter-Bold.ttf";
 import { Button, CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { SettingsPage } from "settings.slint";
 import { IconButton, Cover, AlbumCard, MenuItem, RangeBar, Pill, QualityOption, TrackRow, ActivityCard,
     LibraryRow, RequestPreview, PlaylistOption } from "widgets.slint";
 export { LibraryRow, RequestPreview, PlaylistOption }
 
 export struct GridSection { title: string, count: int }
-export struct GridRow { first: int, count: int, title: string, summary: bool }
+export struct GridRow { first: int, count: int, title: string, row: int, headings-before: int }
 export struct Lyric { time: float, text: string }
 export struct QueueRow { title: string, artist: string }
 
@@ -20,8 +25,21 @@ export component PulseWindow inherits Window {
     min-width: 900px; min-height: 620px;
     background: #0b0b0f;
     default-font-size: 14px;
+    default-font-family: "Inter";
     in property <bool> macos-overlay;
     in property <string> navigation-section;
+    in property <string> server-user;
+    in property <int> account-epoch;
+    in property <string> app-version;
+    in property <string> settings-message;
+    in property <bool> settings-failed;
+    in property <bool> settings-busy;
+    in property <bool> scrobble: true;
+    in property <bool> relay-key-saved;
+    in property <string> cache-size: "Calculando…";
+    in property <string> cache-items;
+    callback settings-action(string);
+    callback settings-preference(string, bool);
     in property <bool> track-rows;
     in property <bool> playlists-screen;
     in property <bool> collection;
@@ -72,6 +90,8 @@ export component PulseWindow inherits Window {
     in property <string> status;
     in property <string> playback-error;
     in property <[LibraryRow]> entries;
+    in property <[image]> cover-tiles;
+    in property <int> grid-headings;
     in property <[GridSection]> grid-sections;
     in property <[GridRow]> grid-rows;
     in property <bool> home;
@@ -313,11 +333,11 @@ export component PulseWindow inherits Window {
                     VerticalLayout {
                         vertical-stretch: 1;
                         padding-left: 28px; padding-right: 28px;
-                        if root.busy || root.status != "": Text {
+                        if root.screen-title != "Ajustes" && (root.busy || root.status != ""): Text {
                             text: root.busy ? "Cargando…" : root.status;
                             color: #fecaca; wrap: word-wrap;
                         }
-                        if !root.home && !root.collection && root.screen-title != "Favoritos" && root.screen-title != "Descargas": Rectangle {
+                        if !root.home && !root.collection && root.screen-title != "Favoritos" && root.screen-title != "Descargas" && root.screen-title != "Ajustes": Rectangle {
                             height: root.playlists-screen ? 68px : 48px;
                             Text {
                                 x: 0; y: 0;
@@ -351,16 +371,19 @@ export component PulseWindow inherits Window {
                             height: 100px; vertical-alignment: center; horizontal-alignment: center;
                             text: "Aún no hay playlists"; color: #ffffff73; font-size: 14px;
                         }
-                        if root.screen-title == "Ajustes": VerticalLayout {
-                            alignment: start; spacing: 10px;
-                            CheckBox { text: "Reproducir original desde el servidor"; checked <=> root.stream-only; }
-                            Text { text: "Music Request"; color: #ffffff; font-weight: 600; }
-                            relay-input := LineEdit { text: root.relay-url; placeholder-text: "URL de Music Request"; }
-                            relay-key := LineEdit { placeholder-text: "Clave de API (opcional)"; input-type: password; }
-                            Button {
-                                text: "Guardar servicio";
-                                clicked => { root.save-relay(relay-input.text, relay-key.text); relay-key.text = ""; }
-                            }
+                        if root.screen-title == "Ajustes": SettingsPage {
+                            accent: root.accent; version: root.app-version;
+                            server-label: root.server-label; server-url: root.server-url; server-user: root.server-user;
+                            transcoding: root.transcoding; streaming-quality: root.streaming-quality;
+                            download-quality: root.download-quality; prefer-offline: root.prefer-offline;
+                            scrobble: root.scrobble; force-original: root.stream-only;
+                            relay-url: root.relay-url; relay-key-saved: root.relay-key-saved;
+                            busy: root.settings-busy; message: root.settings-message; failed: root.settings-failed;
+                            cache-size: root.cache-size; cache-items: root.cache-items;
+                            choose-quality(index, download) => { root.select-quality(index, false, download); }
+                            set-preference(name, value) => { root.settings-preference(name, value); }
+                            save-relay(url, key) => { root.save-relay(url, key); }
+                            action(name) => { root.settings-action(name); }
                         }
                         if root.screen-title == "Solicitudes" && root.request-enabled: LineEdit {
                             height: 36px; placeholder-text: "Buscar una canción para solicitar";
@@ -473,16 +496,19 @@ export component PulseWindow inherits Window {
                                 }
                             }
                         }
-                        if root.grid: ListView {
+                        if root.grid: cover-grid := ScrollView {
                             property <int> generation: root.view-id;
+                            property <length> card-width: (self.visible-width - (root.columns - 1) * 20px) / root.columns;
+                            property <length> pitch: self.card-width + 66px;
+                            property <length> summary-height: !root.home ? 0px : root.has-song || root.show-stack ? 260px : 100px;
+                            viewport-height: max(self.visible-height, self.summary-height + root.grid-rows.length * self.pitch + root.grid-headings * 44px);
+                            viewport-width: self.visible-width;
+                            horizontal-scrollbar-policy: always-off;
                             changed generation => { self.viewport-y = 0px; }
                             vertical-stretch: 1;
-                            for row in root.grid-rows: Rectangle {
-                                property <length> card-width: (self.width - (root.columns - 1) * 20px) / root.columns;
-                                property <length> heading-height: row.title == "" ? 0px : 44px;
-                                height: row.summary ? (root.has-song || root.show-stack ? 260px : 100px)
-                                                    : card-width + 46px + 20px + heading-height;
-                                if row.summary: VerticalLayout {
+                            if root.home: Rectangle {
+                                width: cover-grid.visible-width; y: 0; height: cover-grid.summary-height;
+                                VerticalLayout {
                                     alignment: start;
                                     Text { text: "Inicio"; color: #ffffff; font-size: 30px; font-weight: 700; height: 36px; letter-spacing: -0.75px; }
                                     Rectangle { height: 4px; }
@@ -570,18 +596,30 @@ export component PulseWindow inherits Window {
                                         }
                                     }
                                 }
-                                if row.title != "": Text {
-                                    x: 0; y: 0; height: 28px; text: row.title; color: #fffffff2;
-                                    font-size: 18px; font-weight: 600; letter-spacing: -0.45px;
-                                }
-                                for column in row.count: AlbumCard {
-                                    x: column * (parent.card-width + 20px); y: parent.heading-height;
-                                    width: parent.card-width; height: self.width + 46px;
-                                    index: row.first + column; generation: root.view-id;
-                                    entry: root.entries[self.index];
-                                    can-play: root.album-grid;
-                                    request-cover => { root.load-cover(self.generation, self.index); }
-                                    activate(play) => { root.open-row(self.generation, self.index, root.stream-only, play); }
+                            }
+                            for row in root.grid-rows: Rectangle {
+                                width: cover-grid.visible-width;
+                                property <length> heading-height: row.title == "" ? 0px : 44px;
+                                y: cover-grid.summary-height + row.row * cover-grid.pitch + row.headings-before * 44px;
+                                height: cover-grid.pitch + self.heading-height;
+                                // Mount only the visible cards plus a small margin for trackpad scrolling.
+                                property <bool> near: self.y + self.height + 128px >= -cover-grid.viewport-y
+                                    && self.y - 128px <= -cover-grid.viewport-y + cover-grid.visible-height;
+                                if self.near: row-body := Rectangle {
+                                    property <length> heading-height: parent.heading-height;
+                                    if row.title != "": Text {
+                                        x: 0; y: 0; height: 28px; text: row.title; color: #fffffff2;
+                                        font-size: 18px; font-weight: 600; letter-spacing: -0.45px;
+                                    }
+                                    for column in row.count: AlbumCard {
+                                        x: column * (cover-grid.card-width + 20px); y: row-body.heading-height;
+                                        width: cover-grid.card-width; height: self.width + 46px;
+                                        index: row.first + column; generation: root.view-id;
+                                        entry: root.entries[self.index]; artwork: root.cover-tiles[self.index];
+                                        can-play: root.album-grid;
+                                        request-cover => { root.load-cover(self.generation, self.index); }
+                                        activate(play) => { root.open-row(self.generation, self.index, root.stream-only, play); }
+                                    }
                                 }
                             }
                         }
@@ -590,7 +628,7 @@ export component PulseWindow inherits Window {
                             changed generation => { self.viewport-y = 0px; }
                             vertical-stretch: 1;
                             for row[position] in root.entries: TrackRow {
-                                entry: row; generation: root.view-id; index: position;
+                                entry: row; artwork: root.cover-tiles[position]; generation: root.view-id; index: position;
                                 current: root.now-id != "" && row.song-id == root.now-id; playing: root.playing;
                                 accent: root.accent; from-downloads: root.screen-title == "Descargas";
                                 playlist-writes: root.transcoding; playlists: root.playlist-options;
@@ -600,7 +638,7 @@ export component PulseWindow inherits Window {
                                 add-to-playlist(playlist) => { root.add-to-playlist(self.generation, self.index, playlist); }
                             }
                         }
-                        if !root.grid && !root.track-rows: ListView {
+                        if !root.grid && !root.track-rows && root.screen-title != "Ajustes": ListView {
                             property <int> generation: root.view-id;
                             changed generation => { self.viewport-y = 0px; }
                             vertical-stretch: 1;

@@ -11,11 +11,13 @@ GitHub Actions genera un DMG para Apple Silicon. Arrastra **Pulse Native.app** a
 ## Implementación actual
 
 - Inicio incluye la tarjeta de continuación y la pila de actividad. Al abrirla se ven las descargas locales y las solicitudes de Music Request, con filtros, progreso y acciones sobre las solicitudes. Configura la URL y, si corresponde, la clave en Ajustes. También se admite `PULSE_MUSIC_REQ_URL`.
-- Las cuadrículas y listas virtualizadas cargan carátulas según la visibilidad. Las cuadrículas piden imágenes de 512 px y conservan hasta 24 carátulas de 420 px; las filas mantienen hasta 64 de 96 px. Las listas de canciones muestran la carátula, la duración y las acciones al pasar el cursor. Favoritos incluye filtros de género y «Reproducir todo». Las playlists tienen carátulas en cuadrícula y una cabecera en el detalle. Navidrome permite crearlas y añadir pistas.
-- El renderizador por software aplica bordes redondeados mediante máscaras alfa. En macOS se usa San Francisco si el sistema ofrece `SFNS.ttf`; Slint usa la fuente disponible del sistema como alternativa.
+- Las cuadrículas y listas virtualizadas cargan carátulas según la visibilidad. Las cuadrículas piden imágenes de 512 px y conservan hasta 24 carátulas de 420 px. Las filas mantienen hasta 64 de 96 px. Las listas de canciones muestran la carátula, la duración y las acciones al pasar el cursor. Favoritos incluye filtros de género y «Reproducir todo». Las playlists tienen carátulas en cuadrícula y una cabecera en el detalle. Navidrome permite crearlas y añadir pistas.
+- El renderizador por software aplica bordes redondeados mediante máscaras alfa. La app incorpora cuatro pesos de Inter 4.1 con licencia SIL OFL. La cuadrícula calcula las posiciones antes de cargar carátulas y actualiza las imágenes sin cambiar las dimensiones de las filas.
 - El reproductor mantiene el valor elegido hasta que el motor confirma el volumen o el salto de posición. La insignia de calidad permite seleccionar Original, MP3 320, 192 o 128 en Navidrome y aplicar el cambio a la pista actual o a la siguiente. Plex reproduce el archivo original.
 - El micrófono abre las letras proporcionadas por Navidrome. Las líneas sincronizadas siguen la posición y permiten saltar a su marca. La cola de reproducción también se puede abrir desde la barra.
 - Descargas muestra el espacio utilizado y permite escoger la calidad por defecto en Navidrome y preferir la copia local. Las transferencias se guardan por fragmentos y la cola se persiste en SQLite. La restauración de sesión conserva la cola y la posición en pausa.
+
+- Ajustes reúne las preferencias de reproducción, la conexión a la biblioteca, Music Request y el tamaño de la caché. Cerrar sesión conserva las descargas y la posición guardada por cuenta.
 
 ## Plex
 

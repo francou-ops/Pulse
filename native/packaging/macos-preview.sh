@@ -14,6 +14,7 @@ dmg="$output/Pulse-Native-macOS-arm64.dmg"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary" "$executable"
 install -m 644 src-tauri/icons/icon.icns "$app/Contents/Resources/Pulse.icns"
+install -m 644 native/ui/fonts/OFL-Inter.txt "$app/Contents/Resources/OFL-Inter.txt"
 ln -s /Applications "$staging/Applications"
 
 cat > "$app/Contents/Info.plist" <<PLIST
