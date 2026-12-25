@@ -83,7 +83,15 @@ impl Plex {
     }
 
     pub async fn albums(&self, offset: usize, count: usize) -> Result<Vec<Album>, String> {
-        let path = format!("/library/sections/{}/all?type=9", self.section);
+        self.album_page(offset, count, "").await
+    }
+
+    pub async fn recently_added(&self, count: usize) -> Result<Vec<Album>, String> {
+        self.album_page(0, count, "&sort=addedAt:desc").await
+    }
+
+    async fn album_page(&self, offset: usize, count: usize, sort: &str) -> Result<Vec<Album>, String> {
+        let path = format!("/library/sections/{}/all?type=9{sort}", self.section);
         let response: Value = Self::send(self.request(&path)?.query(&[
             ("X-Plex-Container-Start", offset),
             ("X-Plex-Container-Size", count),

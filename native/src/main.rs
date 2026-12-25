@@ -20,7 +20,7 @@ mod subsonic;
 use audio::{AudioCommand, AudioEngine, PlaybackProvider};
 use cache::DiskCache;
 use models::{
-    Album, Artist, MusicReqRequestBody, MusicReqSearchItem, Playlist, Song, StreamingQuality,
+    Album, Artist, MusicReqJob, MusicReqRequestBody, MusicReqSearchItem, Playlist, Song, StreamingQuality,
 };
 use session::{Playback, Server, Session};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel, Weak};
@@ -134,7 +134,7 @@ enum Input {
     Connect(Server, String),
     Browse(String),
     Search(String),
-    Open(usize, bool),
+    Open(i32, usize, bool, bool),
     Favorite,
     Similar,
     Download,
@@ -144,8 +144,10 @@ enum Input {
     Exit,
 }
 
+#[derive(Clone)]
 enum View {
     Empty,
+    Home(Vec<Album>, Vec<(String, usize)>),
     Albums(Vec<Album>),
     Artists(Vec<Artist>),
     Tracks(Vec<Song>),
@@ -155,6 +157,7 @@ enum View {
     Jobs(Vec<LibraryRowData>),
 }
 
+#[derive(Clone)]
 struct LibraryRowData {
     title: String,
     subtitle: String,
@@ -170,7 +173,16 @@ impl View {
         }
         match self {
             Self::Empty => vec![],
-            Self::Albums(albums) => albums.iter().map(|a| row(&a.name, &a.artist)).collect(),
+            Self::Home(albums, _) | Self::Albums(albums) => albums
+                .iter()
+                .map(|album| {
+                    let subtitle = match album.year {
+                        Some(year) => format!("{} · {year}", album.artist),
+                        None => album.artist.clone(),
+                    };
+                    row(&album.name, &subtitle)
+                })
+                .collect(),
             Self::Artists(artists) => artists
                 .iter()
                 .map(|a| row(&a.name, &format!("{} álbumes", a.album_count)))
@@ -195,6 +207,16 @@ impl View {
     }
 }
 
+#[derive(Clone)]
+struct Location {
+    view: View,
+    title: String,
+    offset: usize,
+    more: bool,
+    grid_start: usize,
+    remote_pages: bool,
+}
+
 struct Worker {
     window: Weak<PulseWindow>,
     audio: AudioEngine,
@@ -212,6 +234,9 @@ struct Worker {
     visible_title: std::cell::RefCell<String>,
     relay: music_req::MusicReqClient,
     relay_url: String,
+    home_requests: Vec<MusicReqJob>,
+    back: Vec<Location>,
+    forward: Vec<Location>,
     offline_only: bool,
     stream_only: bool,
     input: mpsc::UnboundedSender<Input>,
@@ -221,39 +246,109 @@ struct Worker {
 }
 
 impl Worker {
+    fn location(&self) -> Location {
+        Location {
+            view: self.view.clone(),
+            title: self.visible_title.borrow().clone(),
+            offset: self.offset,
+            more: self.more,
+            grid_start: self.grid_start,
+            remote_pages: self.remote_pages,
+        }
+    }
+
+    fn history(&self) {
+        let back = !self.back.is_empty();
+        let forward = !self.forward.is_empty();
+        let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_can_go_back(back);
+            window.set_can_go_forward(forward);
+        });
+    }
+
+    fn restore(&mut self, location: Location) {
+        self.view = location.view;
+        self.offset = location.offset;
+        self.more = location.more;
+        self.grid_start = location.grid_start;
+        self.remote_pages = location.remote_pages;
+        self.display(&location.title);
+        self.history();
+    }
+
     fn display(&self, title: &str) {
         let title = title.to_owned();
         *self.visible_title.borrow_mut() = title.clone();
         let mut rows = self.view.rows();
-        let grid = matches!(self.view, View::Albums(_) | View::Artists(_));
-        let more = self.more || (grid && !self.remote_pages && rows.len() > self.grid_start + PAGE);
-        let previous = grid
-            && if self.remote_pages {
-                self.offset > 0
-            } else {
-                self.grid_start > 0
-            };
-        if grid {
+        let paged_grid = matches!(self.view, View::Albums(_) | View::Artists(_));
+        let albums = matches!(self.view, View::Albums(_) | View::Home(..));
+        let home = matches!(self.view, View::Home(..));
+        let more = paged_grid
+            && (self.more || (!self.remote_pages && rows.len() > self.grid_start + PAGE));
+        let previous = paged_grid
+            && if self.remote_pages { self.offset > 0 } else { self.grid_start > 0 };
+        if paged_grid {
             rows = rows.into_iter().skip(self.grid_start).take(PAGE).collect();
         }
+        let sections: Vec<_> = match &self.view {
+            View::Home(_, sections) => sections.iter().map(|(title, count)| GridSection {
+                title: title.as_str().into(),
+                count: *count as i32,
+            }).collect(),
+            _ if paged_grid => vec![GridSection { title: "".into(), count: rows.len() as i32 }],
+            _ => vec![],
+        };
         let id = self.view_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         self.requested_tiles.borrow_mut().clear();
+        let jobs = &self.home_requests;
+        let request_total = jobs.len() as i32;
+        let running = jobs.iter().filter(|job| matches!(job.status.as_str(), "downloading" | "tagging" | "searching")).count();
+        let queued = jobs.iter().filter(|job| job.status == "queued").count();
+        let request_count = match (running, queued, jobs.len()) {
+            (0, 0, 0) => "Sin pedidos".to_owned(),
+            (0, 0, count) => format!("{count} pedidos"),
+            (0, queued, _) => format!("{queued} en espera"),
+            (running, 0, _) => format!("{running} en curso"),
+            (running, queued, _) => format!("{running} en curso · {queued} en espera"),
+        };
+        let request = jobs.iter().min_by_key(|job| match job.status.as_str() {
+            "downloading" => 0, "tagging" => 1, "searching" => 2, "queued" => 3, "error" => 4, _ => 5,
+        }).map(|job| RequestPreview {
+            title: job.title.as_str().into(),
+            artist: match job.item_type.as_deref() {
+                Some("album") => format!("Álbum · {}", job.artist),
+                Some("track") => format!("Canción · {}", job.artist),
+                _ => job.artist.clone(),
+            }.into(),
+            status: match job.status.as_str() {
+                "queued" => "En espera".into(),
+                "searching" => "Buscando".into(),
+                "downloading" => format!("Descargando · {:.0}%", job.progress.clamp(0.0, 100.0)).into(),
+                "tagging" => "Preparando".into(),
+                "done" => "Importado".into(),
+                "error" => "No se pudo descargar".into(),
+                _ => "Solicitado".into(),
+            },
+            progress: if job.status == "downloading" { job.progress.clamp(0.0, 100.0) / 100.0 } else { 0.0 },
+            failed: job.status == "error",
+        }).unwrap_or_default();
         let _ = self.window.upgrade_in_event_loop(move |window| {
-            let entries: Vec<_> = rows
-                .into_iter()
-                .map(|row| LibraryRow {
-                    title: row.title.into(),
-                    subtitle: row.subtitle.into(),
-                    artwork: slint::Image::default(),
-                })
-                .collect();
+            let entries: Vec<_> = rows.into_iter().map(|row| LibraryRow {
+                title: row.title.into(),
+                subtitle: row.subtitle.into(),
+                artwork: slint::Image::default(),
+            }).collect();
             window.set_screen_title(title.into());
-            window.set_grid_count(0);
-            window.set_view_id(id);
-            window.set_grid(grid);
-            let count = entries.len().div_ceil(4) as i32;
             window.set_entries(ModelRc::new(VecModel::from(entries)));
-            window.set_grid_count(if grid { count } else { 0 });
+            window.set_grid_sections(ModelRc::new(VecModel::from(sections)));
+            window.set_home(home);
+            window.set_album_grid(albums);
+            window.set_grid(home || paged_grid);
+            window.set_request_count(request_count.into());
+            window.set_request_total(request_total);
+            window.set_request_preview(request);
+            window.set_view_id(id);
+            update_grid_rows(&window);
             window.set_can_load_more(more);
             window.set_previous_page(previous);
         });
@@ -319,8 +414,16 @@ impl Worker {
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
         self.library = Some(library);
+        self.back.clear();
+        self.forward.clear();
+        self.history();
         self.start_download();
+        let request_enabled = !self.relay_url.is_empty();
+        let self_stream_only = self.stream_only;
         let _ = self.window.upgrade_in_event_loop(move |window| {
+            window.set_server_url(server.url.into());
+            window.set_stream_only(self_stream_only);
+            window.set_request_enabled(request_enabled);
             window.set_connected(true);
             window.set_server_label(label.into());
         });
@@ -368,24 +471,46 @@ impl Worker {
 
     async fn handle_browse(&mut self, name: &str) -> Result<(), String> {
         let client = self.library.as_ref().ok_or("Conecta un servidor")?;
-        self.more = false;
-        self.offset = 0;
-        self.grid_start = 0;
-        self.remote_pages = name == "Álbumes";
-        self.view = match name {
-            "Inicio" => View::Albums(match client {
-                Library::Navidrome(client) => {
-                    client.get_album_list("recent", PAGE as u32, 0).await?
+        let view = match name {
+            "Inicio" => {
+                let (home, requests) = tokio::join!(
+                    async {
+                        match client {
+                            Library::Navidrome(client) => client.get_home().await,
+                            Library::Plex(client) => Ok(models::HomeData {
+                                newest: client.recently_added(12).await?,
+                                recent: Vec::new(),
+                                frequent: Vec::new(),
+                            }),
+                        }
+                    },
+                    async {
+                        if self.relay_url.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.relay.list_jobs(&self.relay_url).await.unwrap_or_default()
+                        }
+                    }
+                );
+                let home = home?;
+                self.home_requests = requests;
+                let mut albums = Vec::new();
+                let mut sections = Vec::new();
+                for (title, list) in [
+                    ("Escuchados recientemente", home.recent),
+                    ("Añadidos hace poco", home.newest),
+                    ("Más escuchados", home.frequent),
+                ] {
+                    if !list.is_empty() {
+                        sections.push((title.to_owned(), list.len()));
+                        albums.extend(list);
+                    }
                 }
-                Library::Plex(client) => client.albums(0, PAGE).await?,
-            }),
+                View::Home(albums, sections)
+            }
             "Artistas" => View::Artists(client.artists().await?),
             "Ajustes" => View::Empty,
-            "Álbumes" => {
-                let albums = client.albums(0).await?;
-                self.more = albums.len() == PAGE;
-                View::Albums(albums)
-            }
+            "Álbumes" => View::Albums(client.albums(0).await?),
             "Favoritos" => View::Tracks(client.favorites().await?),
             "Playlists" => View::Playlists(client.playlists().await?),
             "Descargas" => View::Downloads(
@@ -409,6 +534,11 @@ impl Worker {
             "Solicitudes" => return Err("Configura el servicio music-req de tu biblioteca".into()),
             _ => return Ok(()),
         };
+        self.remote_pages = name == "Álbumes";
+        self.more = self.remote_pages && matches!(&view, View::Albums(albums) if albums.len() == PAGE);
+        self.offset = 0;
+        self.grid_start = 0;
+        self.view = view;
         self.display(name);
         Ok(())
     }
@@ -418,7 +548,35 @@ impl Worker {
             return self.connect(server, secret).await;
         }
         let client = self.library.as_ref().ok_or("Conecta un servidor")?;
+        let current_id = self.view_id.load(Ordering::Relaxed);
+        let previous = match &input {
+            Input::Browse(name) if !matches!(name.as_str(), "back" | "forward" | "more" | "earlier" | "refresh") => Some(self.location()),
+            Input::Search(_) | Input::Similar | Input::Open(_, _, _, _) => Some(self.location()),
+            _ => None,
+        };
         match input {
+            Input::Browse(name) if name == "refresh" => {
+                let title = self.visible_title.borrow().clone();
+                if matches!(&self.view, View::Home(..)) || matches!(title.as_str(), "Álbumes" | "Artistas" | "Favoritos" | "Playlists" | "Descargas" | "Solicitudes") {
+                    self.handle_browse(&title).await?;
+                } else {
+                    match client {
+                        Library::Navidrome(client) => { client.ping().await?; }
+                        Library::Plex(_) => { client.albums(0).await?; }
+                    }
+                }
+            }
+            Input::Browse(name) if name == "back" || name == "forward" => {
+                let current = self.location();
+                let location = if name == "back" {
+                    self.back.pop().inspect(|_| self.forward.push(current))
+                } else {
+                    self.forward.pop().inspect(|_| self.back.push(current))
+                };
+                if let Some(location) = location {
+                    self.restore(location);
+                }
+            }
             Input::Browse(name) if name == "more" || name == "earlier" => {
                 let backwards = name == "earlier";
                 if self.remote_pages {
@@ -532,7 +690,7 @@ impl Worker {
                     return Ok(());
                 }
                 let cover = match &self.view {
-                    View::Albums(rows) => rows
+                    View::Home(rows, _) | View::Albums(rows) => rows
                         .get(self.grid_start + index)
                         .and_then(|row| row.cover_art.clone()),
                     View::Artists(rows) => rows
@@ -555,9 +713,9 @@ impl Worker {
                     if generation.load(Ordering::Relaxed) != id {
                         return;
                     }
-                    let key = format!("{}_{cover}_220", provider.account());
+                    let key = format!("{}_{cover}_260", provider.account());
                     if cache.cover_url(&key).is_none() {
-                        let Ok((bytes, mime)) = provider.fetch_cover_art(&cover, 220).await else {
+                        let Ok((bytes, mime)) = provider.fetch_cover_art(&cover, 260).await else {
                             return;
                         };
                         cache.store_cover_file(&key, &bytes, &mime);
@@ -570,7 +728,7 @@ impl Worker {
                         return;
                     };
                     let Ok(Ok((width, height, bytes))) =
-                        tokio::task::spawn_blocking(move || read_cover(path, 220)).await
+                        tokio::task::spawn_blocking(move || read_cover(path, 260, 15.0)).await
                     else {
                         return;
                     };
@@ -592,9 +750,9 @@ impl Worker {
             }
             Input::Artwork(song_id, cover_id) => {
                 let provider = client.playback();
-                let key = format!("{}_{cover_id}_320", provider.account());
+                let key = format!("{}_{cover_id}_96", provider.account());
                 if self.cache.cover_url(&key).is_none() {
-                    let (bytes, mime) = provider.fetch_cover_art(&cover_id, 320).await?;
+                    let (bytes, mime) = provider.fetch_cover_art(&cover_id, 96).await?;
                     self.cache.store_cover_file(&key, &bytes, &mime);
                 }
                 let path = self
@@ -615,7 +773,7 @@ impl Worker {
                             .map(|component| component.trim().parse::<u8>().ok());
                         Some((channels.next()??, channels.next()??, channels.next()??))
                     });
-                let pixels = tokio::task::spawn_blocking(move || read_cover(path, 320))
+                let pixels = tokio::task::spawn_blocking(move || read_cover(path, 96, 16.0))
                     .await
                     .map_err(|error| error.to_string())??;
                 let audio = self.audio.clone();
@@ -641,13 +799,21 @@ impl Worker {
                     }
                 });
             }
-            Input::Open(index, stream_only) => match &self.view {
-                View::Albums(albums) => {
+            Input::Open(id, _, _, _) if id != current_id => {}
+            Input::Open(_, index, stream_only, play_album) => match &self.view {
+                View::Home(albums, _) | View::Albums(albums) => {
                     if let Some(album) = albums.get(self.grid_start + index) {
                         let title = album.name.clone();
-                        self.view = View::Tracks(client.album(&album.id).await?);
-                        self.more = false;
-                        self.display(&title);
+                        let songs = client.album(&album.id).await?;
+                        if play_album {
+                            if !songs.is_empty() {
+                                self.play_tracks(songs, 0, stream_only, false);
+                            }
+                        } else {
+                            self.view = View::Tracks(songs);
+                            self.more = false;
+                            self.display(&title);
+                        }
                     }
                 }
                 View::Artists(artists) => {
@@ -668,16 +834,7 @@ impl Worker {
                     }
                 }
                 View::Tracks(tracks) | View::Downloads(tracks) if index < tracks.len() => {
-                    self.offline_only = matches!(self.view, View::Downloads(_)) && !stream_only;
-                    self.stream_only = stream_only;
-                    self.audio.send(AudioCommand::PlayQueue {
-                        songs: tracks.clone(),
-                        start_index: index,
-                        position: None,
-                        original: stream_only,
-                        paused: false,
-                        offline_only: self.offline_only,
-                    });
+                    self.play_tracks(tracks.clone(), index, stream_only, matches!(self.view, View::Downloads(_)));
                 }
                 View::Catalog(items) => {
                     if let Some(item) = items.get(index) {
@@ -704,7 +861,28 @@ impl Worker {
             },
             Input::Connect(_, _) | Input::Exit => {}
         }
+        if let Some(previous) = previous {
+            if previous.title != self.visible_title.borrow().as_str()
+                || self.view_id.load(Ordering::Relaxed) != current_id && matches!(self.view, View::Tracks(_) | View::Albums(_))
+            {
+                if !previous.title.is_empty() {
+                    if self.back.len() == 12 { self.back.remove(0); }
+                    self.back.push(previous);
+                    self.forward.clear();
+                    self.history();
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn play_tracks(&mut self, songs: Vec<Song>, index: usize, stream_only: bool, downloads: bool) {
+        self.offline_only = downloads && !stream_only;
+        self.stream_only = stream_only;
+        self.audio.send(AudioCommand::PlayQueue {
+            songs, start_index: index, position: None, original: stream_only,
+            paused: false, offline_only: self.offline_only,
+        });
     }
 
     async fn run(mut self, mut receiver: mpsc::UnboundedReceiver<Input>) {
@@ -742,7 +920,41 @@ impl Worker {
     }
 }
 
-fn read_cover(path: PathBuf, size: u32) -> Result<(u32, u32, Vec<u8>), String> {
+fn update_grid_rows(window: &PulseWindow) {
+    let columns = window.get_columns().max(1);
+    let mut rows = Vec::new();
+    if window.get_home() {
+        rows.push(GridRow { summary: true, ..Default::default() });
+    }
+    let mut first = 0;
+    for section in window.get_grid_sections().iter() {
+        for offset in (0..section.count).step_by(columns as usize) {
+            rows.push(GridRow {
+                first: first + offset,
+                count: columns.min(section.count - offset),
+                title: if offset == 0 { section.title.clone() } else { "".into() },
+                summary: false,
+            });
+        }
+        first += section.count;
+    }
+    window.set_grid_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn glow_mask() -> slint::Image {
+    // CSS ellipses are relative to the full 340 px header. Both layers use the same accent.
+    let mut mask = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(480, 340);
+    for (index, pixel) in mask.make_mut_slice().iter_mut().enumerate() {
+        let x = (index % 480) as f32 / 479.0;
+        let y = (index / 480) as f32 / 339.0;
+        let primary = (1.0 - ((x - 0.20) / 0.80).hypot(y / 0.60) / 0.70).max(0.0) * 0.22;
+        let secondary = (1.0 - ((x - 0.90) / 0.60).hypot((y - 0.10) / 0.45) / 0.65).max(0.0) * 0.08;
+        *pixel = slint::Rgba8Pixel::new(255, 255, 255, ((primary + secondary * (1.0 - primary)) * 255.0).round() as u8);
+    }
+    slint::Image::from_rgba8(mask)
+}
+
+fn read_cover(path: PathBuf, size: u32, radius: f32) -> Result<(u32, u32, Vec<u8>), String> {
     let mut reader = image::ImageReader::open(path)
         .and_then(|reader| reader.with_guessed_format())
         .map_err(|error| error.to_string())?;
@@ -751,12 +963,21 @@ fn read_cover(path: PathBuf, size: u32) -> Result<(u32, u32, Vec<u8>), String> {
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(20 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
+    let mut image = reader
         .decode()
         .map_err(|error| error.to_string())?
-        .thumbnail(size, size)
+        .resize_to_fill(size, size, image::imageops::FilterType::Triangle)
         .into_rgba8();
-    Ok((image.width(), image.height(), image.into_raw()))
+    // Slint's software renderer only clips children to a rectangle. Mask the decoded pixels.
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let edge_x = x.min(size - 1 - x) as f32 + 0.5;
+        let edge_y = y.min(size - 1 - y) as f32 + 0.5;
+        if edge_x < radius && edge_y < radius {
+            let distance = (radius - edge_x).hypot(radius - edge_y);
+            pixel[3] = (f32::from(pixel[3]) * (radius + 0.5 - distance).clamp(0.0, 1.0)).round() as u8;
+        }
+    }
+    Ok((size, size, image.into_raw()))
 }
 
 async fn download_original(provider: Arc<dyn PlaybackProvider>, song: Song) -> Result<(), String> {
@@ -799,6 +1020,27 @@ fn credential_entry(server: &Server) -> Result<keyring::Entry, String> {
     keyring::Entry::new("cl.pulse.native.preview", &account).map_err(|error| error.to_string())
 }
 
+fn audio_badge(song: &Song, quality: &str) -> (String, String) {
+    if !quality.is_empty() && quality != "Original" {
+        let mut fields = quality.split_whitespace();
+        let format = fields.next().unwrap_or("AUDIO").to_uppercase();
+        let detail = fields.next().map(|rate| format!("{rate}kbps")).unwrap_or_default();
+        return (format, detail);
+    }
+    let mut detail = Vec::new();
+    if let Some(depth) = song.bit_depth.filter(|depth| *depth >= 16) {
+        detail.push(format!("{depth}b"));
+    }
+    if let Some(rate) = song.sampling_rate.filter(|rate| *rate > 0) {
+        let khz = f64::from(rate) / 1000.0;
+        let precision = usize::from(rate % 1000 != 0);
+        detail.push(format!("{khz:.precision$}kHz"));
+    } else if let Some(rate) = song.bit_rate.filter(|rate| *rate > 0) {
+        detail.push(format!("{rate}kbps"));
+    }
+    (song.suffix.as_deref().unwrap_or("AUDIO").to_uppercase(), detail.join(" · "))
+}
+
 fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u32;
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -822,11 +1064,31 @@ fn main() -> anyhow::Result<()> {
                 attributes
                     .with_theme(Some(Theme::Dark))
                     .with_title_hidden(true)
-                    .with_titlebar_transparent(false)
+                    .with_titlebar_transparent(true)
+                    .with_fullsize_content_view(true)
             })
             .select()?;
     }
     let window = PulseWindow::new()?;
+    #[cfg(target_os = "macos")]
+    {
+        window.set_macos_overlay(true);
+        window.set_ui_font("Helvetica Neue".into());
+        let weak = window.as_weak();
+        window.on_drag_window(move || {
+            use slint::winit_030::WinitWindowAccessor;
+            if let Some(window) = weak.upgrade() {
+                window.window().with_winit_window(|native| { let _ = native.drag_window(); });
+            }
+        });
+    }
+    window.set_glow_mask(glow_mask());
+    let weak = window.as_weak();
+    window.on_reflow_grid(move || {
+        if let Some(window) = weak.upgrade() {
+            update_grid_rows(&window);
+        }
+    });
     let (sender, receiver) = mpsc::unbounded_channel();
     let worker = Worker {
         window: window.as_weak(),
@@ -845,6 +1107,9 @@ fn main() -> anyhow::Result<()> {
         visible_title: std::cell::RefCell::new(String::new()),
         relay: music_req::MusicReqClient::new().map_err(anyhow::Error::msg)?,
         relay_url: std::env::var("PULSE_MUSIC_REQ_URL").unwrap_or_default(),
+        home_requests: Vec::new(),
+        back: Vec::new(),
+        forward: Vec::new(),
         offline_only: false,
         stream_only: false,
         input: sender.clone(),
@@ -883,9 +1148,9 @@ fn main() -> anyhow::Result<()> {
         let _ = send.send(Input::Search(query.into()));
     });
     let send = sender.clone();
-    window.on_open_row(move |index, stream| {
+    window.on_open_row(move |id, index, stream, play_album| {
         if index >= 0 {
-            let _ = send.send(Input::Open(index as usize, stream));
+            let _ = send.send(Input::Open(id, index as usize, stream, play_album));
         }
     });
     let send = sender.clone();
@@ -952,9 +1217,10 @@ fn main() -> anyhow::Result<()> {
     let weak = window.as_weak();
     let sender_art = sender.clone();
     let visible_song = std::cell::RefCell::new(None::<String>);
+    let last_error = std::cell::RefCell::new(None::<String>);
     timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
         let Some(window) = weak.upgrade() else { return };
-        let Some((song, playing, position, duration, error, shuffle, repeat, volume)) = audio
+        let Some((song, playing, position, duration, error, shuffle, repeat, volume, quality, loading)) = audio
             .inspect(|state| {
                 (
                     state.current_song.clone(),
@@ -965,12 +1231,21 @@ fn main() -> anyhow::Result<()> {
                     state.shuffle,
                     state.repeat,
                     state.volume,
+                    state.quality_label.clone(),
+                    state.is_loading,
                 )
             })
         else {
             return;
         };
         window.set_playing(playing);
+        window.set_has_song(song.is_some());
+        let (format, detail) = song.as_ref()
+            .filter(|_| !loading)
+            .map(|song| audio_badge(song, &quality))
+            .unwrap_or_default();
+        window.set_quality_label(format.into());
+        window.set_quality_detail(detail.into());
         window.set_shuffle(shuffle);
         window.set_repeat_mode(match repeat {
             models::RepeatMode::Off => 0,
@@ -985,8 +1260,9 @@ fn main() -> anyhow::Result<()> {
         } else {
             0.0
         });
-        if let Some(error) = error {
-            window.set_status(error.into());
+        if *last_error.borrow() != error {
+            window.set_playback_error(error.clone().unwrap_or_default().into());
+            *last_error.borrow_mut() = error;
         }
         if let Some(song) = song {
             window.set_now_title(song.title.into());
@@ -995,11 +1271,18 @@ fn main() -> anyhow::Result<()> {
             if visible_song.borrow().as_deref() != Some(&song.id) {
                 *visible_song.borrow_mut() = Some(song.id.clone());
                 window.set_artwork(slint::Image::default());
-                window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
                 if let Some(cover) = song.cover_art {
                     let _ = sender_art.send(Input::Artwork(song.id, cover));
+                } else {
+                    window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
                 }
             }
+        } else if visible_song.borrow_mut().take().is_some() {
+            window.set_now_title("Nada reproduciéndose".into());
+            window.set_now_artist("".into());
+            window.set_artwork(slint::Image::default());
+            window.set_favorite(false);
+            window.set_accent(slint::Color::from_rgb_u8(168, 85, 247));
         }
     });
     let result = window.run();
