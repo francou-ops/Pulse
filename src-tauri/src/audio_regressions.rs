@@ -192,7 +192,12 @@ fn wait(engine: &AudioEngine, context: &str, matches: impl Fn(&PlaybackState) ->
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let state = engine.state.try_lock().ok().map(|state| state.clone());
-        if state.as_ref().is_some_and(&matches) { return; }
+        if let Some(state) = state.as_ref().filter(|state| matches(state)) {
+            let song = state.current_song.as_ref().map_or("-", |song| &song.id);
+            eprintln!("{context}: {song} at {:.2}s (playing={}, loading={})",
+                state.position_secs, state.is_playing, state.is_loading);
+            return;
+        }
         assert!(Instant::now() < deadline, "{context}: {state:?}");
         thread::sleep(Duration::from_millis(10));
     }
@@ -207,8 +212,9 @@ fn playing(state: &PlaybackState, id: &str, near: f64) -> bool {
 #[test]
 fn progressive_seek_and_playback_races() {
     let fixture = Fixture::start();
+    let cache = tempfile::tempdir().unwrap();
     let engine = AudioEngine::with_output(
-        Arc::new(crate::cache::DiskCache::new().unwrap()), |_| {},
+        Arc::new(crate::cache::DiskCache::with_base_dir(cache.path().to_owned()).unwrap()), |_| {},
         false, 0.2, StreamingQuality::Original,
         std::env::var_os("PULSE_TEST_REAL_AUDIO").is_none().then_some(paced_sink),
     );
