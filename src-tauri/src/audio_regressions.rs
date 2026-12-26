@@ -165,11 +165,18 @@ impl PlaybackProvider for HttpProvider {
 
 fn paced_sink() -> Sink {
     let (sink, mut output) = Sink::new_idle();
-    thread::spawn(move || loop {
-        let next = Instant::now() + Duration::from_millis(5);
-        let count = output.sample_rate() * u32::from(output.channels()) / 200;
-        if output.nth(count.saturating_sub(1) as usize).is_none() { break; }
-        thread::sleep(next.saturating_duration_since(Instant::now()));
+    thread::spawn(move || {
+        let period = Duration::from_millis(20);
+        let mut deadline = Instant::now();
+        loop {
+            let count = output.sample_rate() * u32::from(output.channels()) / 50;
+            if output.nth(count.saturating_sub(1) as usize).is_none() { break; }
+            // Use an absolute clock so the runner's sleep granularity doesn't slow the
+            // fixture down. Limit catch-up after a stalled decoder to one period.
+            let now = Instant::now();
+            deadline = (deadline + period).max(now - period);
+            thread::sleep(deadline.saturating_duration_since(now));
+        }
     });
     sink
 }
