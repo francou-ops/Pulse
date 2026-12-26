@@ -2835,11 +2835,10 @@ fn seek_to(
     seconds: f64,
     lyric: bool,
 ) {
-    let Some((song, duration, false)) = engine.inspect(|state| {
+    let Some((song, duration)) = engine.inspect(|state| {
         (
             state.current_song.as_ref().map(|song| song.id.clone()),
             state.duration_secs,
-            state.is_loading,
         )
     }) else {
         return;
@@ -3434,7 +3433,7 @@ fn main() -> anyhow::Result<()> {
         }
         window.set_duration(clock(duration).into());
         window.set_duration_seconds(duration as f32);
-        window.set_can_seek(song.is_some() && !loading && duration > 0.0);
+        window.set_can_seek(song.is_some() && duration > 0.0);
         let song_id = song
             .as_ref()
             .map(|song| song.id.as_str())

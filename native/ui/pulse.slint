@@ -858,10 +858,10 @@ export component PulseWindow inherits Window {
                     IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Anterior"; enabled: root.has-song; icon: @image-url("icons/SkipBack.svg"); activate => { root.previous(); } }
                     IconButton {
                         prominent: true; enabled: root.has-song;
-                        label: root.playback-loading ? "Cargando pista" : root.playing ? "Pausar" : "Reproducir";
+                        label: root.playback-loading ? "Cargando…" : root.playing ? "Pausar" : "Reproducir";
                         icon: root.playback-loading ? @image-url("icons/loader.svg")
                             : root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg");
-                        activate => { if (!root.playback-loading) { root.toggle(); } }
+                        activate => { root.toggle(); }
                     }
                     IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Siguiente"; enabled: root.has-song; icon: @image-url("icons/SkipForward.svg"); activate => { root.next(); } }
                     IconButton {
@@ -869,6 +869,11 @@ export component PulseWindow inherits Window {
                         icon: root.repeat-mode == 2 ? @image-url("icons/Repeat1.svg") : @image-url("icons/Repeat.svg");
                         tint: root.repeat-mode == 0 ? #ffffff66 : root.theme-accent; activate => { root.cycle-repeat(); }
                     }
+                }
+                if root.playback-loading: Text {
+                    x: 0; y: 44px; width: parent.width; height: 12px;
+                    horizontal-alignment: center;
+                    text: "Cargando…"; color: #ffffff73; font-size: 10px;
                 }
                 Rectangle {
                     x: 0; y: 55px; height: 16px;
