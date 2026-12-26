@@ -1115,6 +1115,7 @@ async fn transfer_audio(
         let transfer = async {
             let mut received = 0;
             let mut replay = None;
+            let mut retries = 0;
             let mut verify = [0; 32 * 1024];
             loop {
                 if ready.as_ref().is_some_and(|sender| sender.is_closed())
@@ -1129,12 +1130,15 @@ async fn transfer_audio(
                     Ok(None) if length.is_none_or(|length| received == length) => break,
                     error => {
                         let error = error.err().unwrap_or_else(|| "El servidor envió una pista incompleta".into());
-                        if replay.is_some() || prefix_len < 4 || &prefix != b"fLaC" {
+                        if retries == 3 || prefix_len < 4 || &prefix != b"fLaC" {
                             return Err(error);
                         }
                         file.flush().await.map_err(|e| e.to_string())?;
 
-                        // Reopen once after an interrupted progressive stream. Compare the
+                        retries += 1;
+                        tokio::time::sleep(Duration::from_millis(150 * retries)).await;
+
+                        // Reopen after an interrupted progressive stream. Compare the
                         // replayed prefix before appending, so a changed response can't corrupt
                         // the spool. This also works with servers that don't support HTTP Range.
                         let reopened = client.open_audio(&id, &quality).await?;
@@ -1168,6 +1172,7 @@ async fn transfer_audio(
                 let progressive = may_stream && prefix_len == prefix.len() && &prefix == b"fLaC";
                 file.write_all(chunk).await.map_err(|e| e.to_string())?;
                 received += chunk.len() as u64;
+                retries = 0;
                 if progressive {
                     file.flush().await.map_err(|e| e.to_string())?;
                     progress.state.lock().map_err(|e| e.to_string())?.available = received;

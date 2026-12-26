@@ -128,7 +128,7 @@ fn serve(mut socket: TcpStream, state: &FixtureState, long: &[u8], short: &[u8])
         if reader.read_line(&mut line)? == 0 || line == "\r\n" { break; }
     }
     let data = if id == "/short" { short } else { long };
-    let cut = id == "/bad" || (id == "/cut" && state.cut_requests.fetch_add(1, Ordering::Relaxed) == 0);
+    let cut = id == "/bad" || (id == "/cut" && state.cut_requests.fetch_add(1, Ordering::Relaxed) < 2);
     write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n", data.len())?;
     for (index, chunk) in data.chunks(8192).enumerate() {
         if index * 8192 >= FRONTIER {
@@ -270,7 +270,7 @@ fn progressive_seek_and_playback_races() {
     engine.send(AudioCommand::Seek(60.0));
     wait(&engine, "seek stays pending across reconnect", |state| state.is_loading && state.position_secs == 60.0);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while fixture.state.cut_requests.load(Ordering::Relaxed) < 2 {
+    while fixture.state.cut_requests.load(Ordering::Relaxed) < 3 {
         assert!(Instant::now() < deadline, "cut stream was not reopened");
         thread::sleep(Duration::from_millis(10));
     }

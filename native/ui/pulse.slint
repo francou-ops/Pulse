@@ -97,7 +97,7 @@ export component PulseWindow inherits Window {
     in property <int> queue-index;
     in-out property <bool> queue-open;
     private property <bool> apply-quality-now: true;
-    changed lyrics-open => { if (self.lyrics-open) { root.request-lyrics(); } }
+    changed lyrics-open => { if (self.lyrics-open) { root.request-lyrics(); } else { root.release-large-artwork(); } }
     changed activity-open => { if (self.activity-open) { root.poll-requests(); } }
     in property <image> glow-mask;
     in property <bool> connected;
@@ -122,6 +122,8 @@ export component PulseWindow inherits Window {
     in property <bool> has-song;
     in property <string> now-title: "Nada reproduciéndose";
     in property <string> now-artist;
+    in property <bool> now-has-album;
+    in property <bool> now-has-artist;
     in property <string> quality-label;
     in property <string> quality-detail;
     in property <image> artwork;
@@ -165,6 +167,7 @@ export component PulseWindow inherits Window {
     callback next();
     callback seek(float);
     callback toggle-favorite();
+    callback open-now(bool);
     callback similar();
     callback download();
     callback track-action(int, int, string);
@@ -175,6 +178,7 @@ export component PulseWindow inherits Window {
     callback save-relay(string, string);
     callback prefer-copy(bool);
     callback request-lyrics();
+    callback release-large-artwork();
     callback seek-seconds(float);
     callback poll-requests();
     callback request-action(string, string);
@@ -792,11 +796,17 @@ export component PulseWindow inherits Window {
                     alignment: center;
                     HorizontalLayout {
                         height: 22px; spacing: 8px; alignment: start;
-                        Text {
+                        Rectangle {
                             max-width: max(32px, parent.width - (root.quality-label == "" ? 0px : root.quality-detail == "" ? 65px : 137px));
-                            text: root.now-title; font-size: root.has-song ? 13px : 12px;
-                            font-weight: root.has-song ? 600 : 400; color: root.has-song ? #ffffff : #ffffff59;
-                            overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            preferred-width: dock-title.preferred-width;
+                            dock-title := Text {
+                                width: parent.width; height: parent.height;
+                                text: root.now-title; font-size: root.has-song ? 13px : 12px;
+                                font-weight: root.has-song ? 600 : 400; color: root.has-song ? #ffffff : #ffffff59;
+                                overflow: elide; vertical-alignment: center;
+                            }
+                            TouchArea { enabled: root.has-song && root.now-has-album; mouse-cursor: pointer; clicked => { root.open-now(false); } }
                         }
                         if root.quality-label != "": Rectangle {
                             width: root.quality-detail == "" ? 54px : 124px; height: 21px; border-radius: 6px; border-width: 1px;
@@ -840,7 +850,11 @@ export component PulseWindow inherits Window {
                             }
                         }
                     }
-                    Text { text: root.now-artist; color: #ffffff80; overflow: elide; font-size: 11.5px; height: 16px; }
+                    Rectangle {
+                        height: 16px;
+                        Text { width: parent.width; text: root.now-artist; color: #ffffff80; overflow: elide; font-size: 11.5px; }
+                        TouchArea { enabled: root.has-song && root.now-has-artist; mouse-cursor: pointer; clicked => { root.open-now(true); } }
+                    }
                 }
                 if root.has-song: IconButton {
                     x: parent.width - 28px; y: (parent.height - self.height) / 2;

@@ -181,6 +181,7 @@ enum Input {
     ),
     SpotlightPlay(String, usize, bool),
     Open(i32, usize, bool, bool),
+    OpenNow(bool),
     Favorite,
     Similar,
     Download,
@@ -199,7 +200,7 @@ enum Input {
     RequestsReady(String, Result<Vec<MusicReqJob>, String>),
     RequestAction(String, String),
     TileComplete(i32, i32),
-    Artwork(String),
+    Artwork(String, bool),
     Tile(i32, i32),
     Exit,
 }
@@ -1651,6 +1652,25 @@ impl Worker {
                 self.view = View::Tracks(tracks);
                 self.display("Similares");
             }
+            Input::OpenNow(artist) => {
+                let song = self.audio.inspect(|state| state.current_song.clone()).flatten();
+                if let Some(song) = song {
+                    if artist {
+                        if let Some(id) = song.artist_id {
+                            let albums = client.artist(&id).await?;
+                            self.open_search_view(View::Albums(albums), "Artistas", &song.artist);
+                        }
+                    } else if let Some(id) = song.album_id {
+                        let songs = client.album(&id).await?;
+                        self.open_search_view(View::Collection {
+                            cover: song.cover_art,
+                            description: song.artist,
+                            songs,
+                            playlist: false,
+                        }, "Álbumes", &song.album);
+                    }
+                }
+            }
             Input::Favorite => {
                 let song = self
                     .audio
@@ -1661,7 +1681,7 @@ impl Worker {
                 }
             }
             Input::Tile(id, index) => self.load_tile(client.clone(), id, index),
-            Input::Artwork(cover_id) => {
+            Input::Artwork(cover_id, large_needed) => {
                 let epoch = self.account_epoch as i32;
                 let provider = client.playback();
                 let cache = self.cache.clone();
@@ -1703,7 +1723,7 @@ impl Worker {
                             144,
                             image::imageops::FilterType::Lanczos3,
                         );
-                        Ok::<_, String>((mask_cover(large, 20.0), mask_cover(small, 22.0)))
+                        Ok::<_, String>((large_needed.then(|| mask_cover(large, 20.0)), mask_cover(small, 22.0)))
                     })
                     .await
                     else {
@@ -1714,7 +1734,9 @@ impl Worker {
                             && window.get_now_cover().as_str() == cover_id
                         {
                             window.set_artwork(to_slint_image(small));
-                            window.set_large_artwork(to_slint_image(large));
+                            if let Some(large) = large.filter(|_| window.get_lyrics_open()) {
+                                window.set_large_artwork(to_slint_image(large));
+                            }
                             window.set_accent(accent);
                         }
                     });
@@ -2237,6 +2259,7 @@ impl Worker {
                         let model = window.get_cover_tiles();
                         let index = index as usize;
                         let mut decoded = decoded.lock().unwrap();
+                        decoded.retain(|&tile| tile != index);
                         if decoded.len() >= limit {
                             let remove = if size == ARTIST_COVER {
                                 let visible = center.load(Ordering::Relaxed).max(0) as usize;
@@ -2428,8 +2451,8 @@ impl Worker {
                     if timeline_job.as_ref().is_none_or(|job| job.is_finished()) {
                         let current = match &self.library {
                             Some(Library::Plex(plex)) => self.audio.inspect(|state| {
-                                state.current_song.as_ref().filter(|_| !state.is_loading).map(|song| {
-                                    let status = if state.is_playing { "playing" } else if state.position_secs >= state.duration_secs { "stopped" } else { "paused" };
+                                state.current_song.as_ref().map(|song| {
+                                    let status = if state.is_loading { "buffering" } else if state.is_playing { "playing" } else if state.position_secs >= state.duration_secs { "stopped" } else { "paused" };
                                     (plex.clone(), song.id.clone(), status, state.position_secs, state.duration_secs)
                                 })
                             }).flatten(),
@@ -3261,6 +3284,14 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let send = sender.clone();
+    window.on_open_now(move |artist| { let _ = send.send(Input::OpenNow(artist)); });
+    let weak = window.as_weak();
+    window.on_release_large_artwork(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_large_artwork(slint::Image::default());
+        }
+    });
+    let send = sender.clone();
     let player = audio.clone();
     let weak = window.as_weak();
     window.on_request_lyrics(move || {
@@ -3268,6 +3299,9 @@ fn main() -> anyhow::Result<()> {
             weak.upgrade(),
             player.inspect(|state| state.current_song.clone()).flatten(),
         ) {
+            if let Some(cover) = &song.cover_art {
+                let _ = send.send(Input::Artwork(cover.clone(), true));
+            }
             request_lyrics(&window, &send, song);
         }
     });
@@ -3487,6 +3521,8 @@ fn main() -> anyhow::Result<()> {
         if let Some(song) = song {
             window.set_now_title(song.title.as_str().into());
             window.set_now_artist(song.artist.as_str().into());
+            window.set_now_has_album(song.album_id.is_some());
+            window.set_now_has_artist(song.artist_id.is_some());
             window.set_favorite(song.starred);
             if window.get_now_id().as_str() != song.id {
                 window.set_now_id(song.id.as_str().into());
@@ -3498,7 +3534,7 @@ fn main() -> anyhow::Result<()> {
                     if cover.is_empty() {
                         window.set_accent(default_accent());
                     } else {
-                        let _ = sender_art.send(Input::Artwork(cover.to_owned()));
+                        let _ = sender_art.send(Input::Artwork(cover.to_owned(), window.get_lyrics_open()));
                     }
                 }
                 if window.get_lyrics_open() {
