@@ -1,4 +1,4 @@
-name: Pulse Native macOS preview
+name: Pulse Native desktop preview
 
 on:
   pull_request:
@@ -28,7 +28,7 @@ jobs:
       - name: Build optimized native binary
         run: cargo build --manifest-path native/Cargo.toml --target "$TARGET" --locked --release
       - name: Check native playback and Plex format regressions
-        run: cargo test --manifest-path native/Cargo.toml --target "$TARGET" --locked --release regressions
+        run: cargo test --manifest-path native/Cargo.toml --target "$TARGET" --locked --release
       - name: Package native preview and verify dependencies
         run: |
           bash native/packaging/macos-preview.sh
@@ -50,3 +50,32 @@ jobs:
             echo
             shasum -a 256 preview/Pulse-Native-macOS-arm64.dmg
           } >> "$GITHUB_STEP_SUMMARY"
+
+  arch-preview:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git curl alsa-lib dbus fontconfig \
+            libxkbcommon libxkbcommon-x11 libx11 libxcb wayland ttf-dejavu zstd
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and test Pulse Native
+        run: |
+          cargo build --manifest-path native/Cargo.toml --locked --release
+          cargo test --manifest-path native/Cargo.toml --locked --release
+      - name: Package and verify the Arch preview
+        run: |
+          package=$(bash native/packaging/arch-preview.sh native/target/release/pulse-native preview)
+          pacman -Qip "$package"
+          zstd -t "$package"
+          sha256sum "$package"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: preview/*.pkg.tar.zst
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

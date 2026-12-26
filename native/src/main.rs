@@ -228,7 +228,14 @@ enum View {
 struct LibraryRowData {
     title: String,
     subtitle: String,
-    song: Option<Song>,
+    track: Option<TrackRowData>,
+}
+
+#[derive(Clone)]
+struct TrackRowData {
+    id: String,
+    duration: u32,
+    starred: bool,
 }
 
 impl View {
@@ -266,7 +273,7 @@ impl View {
             LibraryRowData {
                 title: title.to_owned(),
                 subtitle: subtitle.to_owned(),
-                song: None,
+                track: None,
             }
         }
         if let Some(tracks) = self.tracks() {
@@ -275,7 +282,11 @@ impl View {
                 .map(|song| LibraryRowData {
                     title: song.title.clone(),
                     subtitle: song.artist.clone(),
-                    song: Some(song.clone()),
+                    track: Some(TrackRowData {
+                        id: song.id.clone(),
+                        duration: song.duration,
+                        starred: song.starred,
+                    }),
                 })
                 .collect();
         }
@@ -528,20 +539,20 @@ impl Worker {
                     title: row.title.into(),
                     subtitle: row.subtitle.into(),
                     song_id: row
-                        .song
+                        .track
                         .as_ref()
                         .map(|song| song.id.as_str())
                         .unwrap_or_default()
                         .into(),
                     duration: row
-                        .song
+                        .track
                         .as_ref()
                         .map(|song| clock(f64::from(song.duration)))
                         .unwrap_or_default()
                         .into(),
-                    starred: row.song.as_ref().is_some_and(|song| song.starred),
+                    starred: row.track.as_ref().is_some_and(|song| song.starred),
                     downloaded: row
-                        .song
+                        .track
                         .as_ref()
                         .is_some_and(|song| saved.contains(&song.id)),
                 })
@@ -1714,8 +1725,8 @@ impl Worker {
                         });
                         return;
                     };
-                    let accent = cover_accent(&path).unwrap_or_else(default_accent);
-                    let Ok(Ok((large, small))) = tokio::task::spawn_blocking(move || {
+                    let Ok(Ok((large, small, accent))) = tokio::task::spawn_blocking(move || {
+                        let accent = cover_accent(&path).unwrap_or_else(default_accent);
                         let large = decode_cover(path, GRID_COVER)?;
                         let small = image::imageops::resize(
                             &large,
@@ -1723,7 +1734,7 @@ impl Worker {
                             144,
                             image::imageops::FilterType::Lanczos3,
                         );
-                        Ok::<_, String>((large_needed.then(|| mask_cover(large, 20.0)), mask_cover(small, 22.0)))
+                        Ok::<_, String>((large_needed.then(|| mask_cover(large, 20.0)), mask_cover(small, 22.0), accent))
                     })
                     .await
                     else {
@@ -2660,7 +2671,7 @@ async fn cached_cover(
         let (bytes, mime) = provider.fetch_cover_art(cover, size).await?;
         let cache = Arc::clone(cache);
         let cache_key = key.clone();
-        tokio::task::spawn_blocking(move || cache.store_cover_file(&cache_key, &bytes, &mime))
+        tokio::task::spawn_blocking(move || cache.store_cover_without_accent(&cache_key, &bytes, &mime))
             .await
             .map_err(|error| error.to_string())?;
     }
@@ -2676,11 +2687,8 @@ fn default_accent() -> slint::Color {
 }
 
 fn cover_accent(path: &std::path::Path) -> Option<slint::Color> {
-    let metadata = std::fs::read_to_string(path.with_extension("meta")).ok()?;
-    let mut channels = metadata
-        .lines()
-        .nth(1)?
-        .split(',')
+    let accent = DiskCache::accent_for_cover(path)?;
+    let mut channels = accent.split(',')
         .map(|component| component.trim().parse::<u8>().ok());
     let color = [channels.next()??, channels.next()??, channels.next()??];
     // Accent text and icons must remain readable even when the cover is nearly black.

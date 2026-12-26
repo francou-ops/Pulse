@@ -69,13 +69,30 @@ impl DiskCache {
 
     pub fn store_cover_file(&self, key: &str, bytes: &[u8], mime: &str) -> String {
         let accent_rgb = extract_dominant_accent(bytes).unwrap_or_else(|| DEFAULT_ACCENT_RGB.to_string());
+        self.write_cover(key, bytes, mime, &accent_rgb);
+        accent_rgb
+    }
+
+    pub fn store_cover_without_accent(&self, key: &str, bytes: &[u8], mime: &str) {
+        self.write_cover(key, bytes, mime, "");
+    }
+
+    pub fn accent_for_cover(path: &Path) -> Option<String> {
+        let metadata = fs::read_to_string(path.with_extension("meta")).unwrap_or_default();
+        if let Some(accent) = metadata.lines().nth(1).filter(|accent| !accent.is_empty()) {
+            return Some(accent.to_owned());
+        }
+        let bytes = fs::read(path).ok()?;
+        extract_dominant_accent(&bytes)
+    }
+
+    fn write_cover(&self, key: &str, bytes: &[u8], mime: &str, accent_rgb: &str) {
         let hash = Self::key_hash(key);
         let img_path = self.covers_dir.join(format!("{hash}.bin"));
         let meta_path = self.covers_dir.join(format!("{hash}.meta"));
         let _ = fs::write(&img_path, bytes);
         let _ = fs::write(&meta_path, format!("{mime}\n{accent_rgb}"));
         self.evict_covers_if_needed();
-        accent_rgb
     }
 
     pub fn put_cover(&self, key: &str, bytes: &[u8], mime: &str) -> CoverArtPayload {
@@ -281,4 +298,28 @@ fn extract_dominant_accent(bytes: &[u8]) -> Option<String> {
     }
 
     Some(format!("{}, {}, {}", best_rgb.0, best_rgb.1, best_rgb.2))
+}
+
+
+#[cfg(test)]
+mod regressions {
+    use super::*;
+
+    #[test]
+    fn deferred_cover_accent_matches_eager_and_keeps_cached_bytes() {
+        use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+        use std::io::Cursor;
+
+        let directory = tempfile::tempdir().unwrap();
+        let cache = DiskCache::with_base_dir(directory.path().to_owned()).unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(24, 24, Rgb([55, 100, 180])))
+            .write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let eager = cache.store_cover_file("eager", bytes.get_ref(), "image/png");
+        cache.store_cover_without_accent("lazy", bytes.get_ref(), "image/png");
+        let path = reqwest::Url::parse(&cache.cover_url("lazy").unwrap()).unwrap()
+            .to_file_path().unwrap();
+        assert_eq!(DiskCache::accent_for_cover(&path), Some(eager));
+        assert_eq!(fs::read(path).unwrap(), bytes.into_inner());
+    }
 }
