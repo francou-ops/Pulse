@@ -20,6 +20,8 @@ jobs:
       TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Confirm Apple Silicon runner
         run: test "$(uname -m)" = arm64
       - uses: dtolnay/rust-toolchain@stable
@@ -61,6 +63,7 @@ jobs:
             libxkbcommon libxkbcommon-x11 libx11 libxcb wayland ttf-dejavu zstd
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - name: Build and test Pulse Native
@@ -69,6 +72,7 @@ jobs:
           cargo test --manifest-path native/Cargo.toml --locked --release
       - name: Package and verify the Arch preview
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           package=$(bash native/packaging/arch-preview.sh native/target/release/pulse-native preview)
           pacman -Qip "$package"
           zstd -t "$package"
