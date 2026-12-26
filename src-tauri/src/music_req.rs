@@ -139,8 +139,11 @@ impl MusicReqClient {
         album_id: &str,
     ) -> Result<Vec<MusicReqSearchItem>, String> {
         let base_url = config::normalize_server_url(raw_base_url)?;
-        let url = format!("{base_url}/api/album/{album_id}/tracks");
-        let req = self.http.get(&url);
+        let mut url = reqwest::Url::parse(&format!("{base_url}/api/album"))
+            .map_err(|_| "URL de Music Request inválida")?;
+        url.path_segments_mut().map_err(|_| "URL de Music Request inválida")?
+            .push(album_id).push("tracks");
+        let req = self.http.get(url);
         let resp = self
             .apply_auth(req, &base_url)
             .send()
@@ -215,7 +218,7 @@ impl MusicReqClient {
         if !image_url.starts_with("http://") && !image_url.starts_with("https://") {
             return Err("URL de imagen inválida".to_string());
         }
-        let resp = self
+        let mut resp = self
             .http
             .get(image_url)
             .send()
@@ -240,15 +243,16 @@ impl MusicReqClient {
             return Err("La URL no devolvió una imagen válida".to_string());
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("Error leyendo imagen remota: {e}"))?;
-        // Keep RAM bounded: reject huge unoptimized remote images (>5 MB)
-        if bytes.len() > 5 * 1024 * 1024 {
-            return Err("Imagen remota demasiado grande".to_string());
+        const LIMIT: usize = 5 * 1024 * 1024;
+        if resp.content_length().is_some_and(|length| length > LIMIT as u64) {
+            return Err("Imagen remota demasiado grande".into());
         }
-        Ok((bytes.to_vec(), mime))
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| "Portada remota incompleta")? {
+            if bytes.len() + chunk.len() > LIMIT { return Err("Imagen remota demasiado grande".into()); }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((bytes, mime))
     }
 
     pub async fn connect_post_state(
