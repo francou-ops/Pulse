@@ -716,6 +716,50 @@ fn parse_artist(value: &Value) -> Option<crate::models::Artist> {
 mod regressions {
     use super::*;
 
+    #[tokio::test]
+    async fn fetches_timed_lyrics_stream_from_plex_metadata() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            for (path, body) in [
+                ("/library/metadata/1?includeLyrics=1", r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"Stream":[{"streamType":3,"key":"/library/streams/subtitles"},{"streamType":4,"key":"/library/streams/lyrics"}]}]}]}]}}"#),
+                ("/library/streams/lyrics", "[00:03.00]Primera línea\n[01:00.00]Segunda línea"),
+            ] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                let matches = line.split_ascii_whitespace().nth(1) == Some(path);
+                loop {
+                    line.clear();
+                    if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" { break; }
+                }
+                let status = if matches { "200 OK" } else { "404 Not Found" };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let cache = tempfile::tempdir().unwrap();
+        let plex = Plex {
+            url,
+            http: Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap(),
+            token: reqwest::header::HeaderValue::from_static("fixture"),
+            account: "lyrics-test".into(),
+            section: "1".into(),
+            downloads: Arc::new(crate::downloads::DownloadStore::new(cache.path().to_owned())),
+        };
+        let lyrics = plex.lyrics("1").await.unwrap().unwrap();
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[1].time_ms, 60_000);
+        assert_eq!(lyrics.lines[1].text, "Segunda línea");
+        fixture.await.unwrap();
+    }
+
     #[test]
     fn decodes_timed_plex_spans_without_rendering_the_envelope() {
         let body = r#"{"MediaContainer":{"Lyrics":[{"timed":true,"Line":[

@@ -1011,6 +1011,7 @@ export component PulseWindow inherits Window {
             lyrics-scroll := ScrollView {
                 width: parent.width; height: parent.height;
                 viewport-height: max(self.visible-height, lines-layout.preferred-height);
+                viewport-width: self.visible-width;
                 horizontal-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: true;
                 scrolled => { follow-state.browse(); }
@@ -1021,9 +1022,12 @@ export component PulseWindow inherits Window {
                     for line[index] in root.lyrics-lines: Rectangle {
                         property <bool> selected: root.active-lyric == index;
                         property <length> center-y: self.y + self.height / 2;
-                        init => { if (self.selected) { follow-state.track(self.center-y); } }
-                        changed selected => { if (self.selected) { follow-state.track(self.center-y); } }
-                        changed center-y => { if (self.selected) { follow-state.track(self.center-y); } }
+                        // Read the active row's geometry after layout, never from a
+                        // property-change handler that can re-enter the repeater.
+                        Timer {
+                            interval: 32ms; running: parent.selected;
+                            triggered => { follow-state.track(parent.center-y); }
+                        }
                         min-height: lyric-text.preferred-height + 12px;
                         lyric-text := Text {
                             y: 6px; width: parent.width; wrap: word-wrap;
@@ -1050,6 +1054,7 @@ export component PulseWindow inherits Window {
                 width: 0; height: 0;
                 private property <bool> following: true;
                 private property <length> line-center;
+                private property <int> tracked-line: -1;
                 private property <length> target;
                 settle := Timer {
                     interval: 260ms; running: false;
@@ -1068,7 +1073,7 @@ export component PulseWindow inherits Window {
                     }
                 }
                 public function reset() {
-                    advance.stop(); settle.stop(); self.following = true; self.line-center = 0px;
+                    advance.stop(); settle.stop(); self.following = true; self.tracked-line = -1;
                 }
                 public function browse() {
                     if (root.active-lyric >= 0) {
@@ -1085,6 +1090,8 @@ export component PulseWindow inherits Window {
                     }
                 }
                 public function track(position: length) {
+                    if (self.tracked-line == root.active-lyric && self.line-center == position) { return; }
+                    self.tracked-line = root.active-lyric;
                     self.line-center = position;
                     if (self.following) {
                         self.resume-at(position);
