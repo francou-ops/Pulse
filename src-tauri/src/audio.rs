@@ -394,7 +394,10 @@ impl AudioEngine {
                 let mut media = OsMediaController::new(move |action| {
                     let _ = match action {
                         OsMediaAction::Play => tx_media.send(AudioCommand::Resume),
-                        OsMediaAction::Pause => tx_media.send(AudioCommand::Pause),
+                        OsMediaAction::Pause => {
+                            eprintln!("Pulse audio: pausa solicitada por el control multimedia del sistema");
+                            tx_media.send(AudioCommand::Pause)
+                        },
                         OsMediaAction::Toggle => tx_media.send(AudioCommand::TogglePause),
                         OsMediaAction::Next => tx_media.send(AudioCommand::Next),
                         OsMediaAction::Previous => tx_media.send(AudioCommand::Prev),
@@ -862,6 +865,7 @@ impl AudioEngine {
                                         playback.decode(st.position_secs);
                                     }
                                     Err(error) => {
+                                        eprintln!("Pulse audio: {error}");
                                         st.is_loading = false;
                                         st.error = Some(error);
                                         playback.want_play = false;
@@ -916,6 +920,7 @@ impl AudioEngine {
                                         }
                                     }
                                     Err(error) => {
+                                        eprintln!("Pulse audio: {error}");
                                         st.is_loading = false;
                                         st.error = Some(error);
                                         playback.want_play = false;
@@ -983,6 +988,7 @@ impl AudioEngine {
                                         playback.stop(&mut sink);
                                         playback.want_play = false;
                                         st.is_playing = false;
+                                        eprintln!("Pulse audio: reproducción interrumpida en {pos:.2} s: {error}");
                                         st.error = Some(error);
                                         media.update_playback(false, pos);
                                         emit_state(&st);
@@ -1094,6 +1100,31 @@ async fn load_audio(
     receive.await.map_err(|_| "La transferencia terminó antes de abrir el audio".to_owned())?
 }
 
+async fn open_audio_with_retry(
+    client: &dyn PlaybackProvider,
+    id: &str,
+    quality: &StreamingQuality,
+    ready: Option<&tokio::sync::oneshot::Sender<Result<AudioData, String>>>,
+    transfer: Option<&Arc<Transfer>>,
+) -> Result<reqwest::Response, String> {
+    for attempt in 0..=3 {
+        if ready.is_some_and(|sender| sender.is_closed())
+            || (ready.is_none() && transfer.is_some_and(|transfer| Arc::strong_count(transfer) == 1))
+        {
+            return Err("Transferencia de audio cancelada".into());
+        }
+        let result = tokio::time::timeout(Duration::from_secs(20), client.open_audio(id, quality))
+            .await
+            .unwrap_or_else(|_| Err("El servidor no abrió el audio a tiempo".into()));
+        match result {
+            Ok(response) => return Ok(response),
+            Err(error) if attempt == 3 => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(250 << attempt)).await,
+        }
+    }
+    unreachable!()
+}
+
 async fn transfer_audio(
     client: Arc<dyn PlaybackProvider>,
     id: String,
@@ -1102,7 +1133,7 @@ async fn transfer_audio(
 ) {
     let mut ready = Some(ready);
     let result = async {
-        let mut response = client.open_audio(&id, &quality).await?;
+        let mut response = open_audio_with_retry(&*client, &id, &quality, ready.as_ref(), None).await?;
         let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);
         let reader = Arc::new(file.try_clone().await.map_err(|e| e.to_string())?.into_std().await);
         let length = response.content_length();
@@ -1124,13 +1155,13 @@ async fn transfer_audio(
                 }
                 let chunk = tokio::time::timeout(Duration::from_secs(20), response.chunk()).await
                     .map_err(|_| "El servidor dejó de enviar audio".to_owned())
-                    .and_then(|result| result.map_err(|e| e.to_string()));
+                    .and_then(|result| result.map_err(|e| e.without_url().to_string()));
                 let chunk = match chunk {
                     Ok(Some(chunk)) => chunk,
                     Ok(None) if length.is_none_or(|length| received == length) => break,
                     error => {
                         let error = error.err().unwrap_or_else(|| "El servidor envió una pista incompleta".into());
-                        if retries == 3 || prefix_len < 4 || &prefix != b"fLaC" {
+                        if retries == 3 || (length.is_none() && received != 0) {
                             return Err(error);
                         }
                         file.flush().await.map_err(|e| e.to_string())?;
@@ -1141,7 +1172,9 @@ async fn transfer_audio(
                         // Reopen after an interrupted progressive stream. Compare the
                         // replayed prefix before appending, so a changed response can't corrupt
                         // the spool. This also works with servers that don't support HTTP Range.
-                        let reopened = client.open_audio(&id, &quality).await?;
+                        let reopened = open_audio_with_retry(
+                            &*client, &id, &quality, ready.as_ref(), Some(&progress),
+                        ).await?;
                         if reopened.content_length() != length {
                             return Err("El archivo de audio cambió durante la transferencia".into());
                         }

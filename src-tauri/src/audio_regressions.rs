@@ -73,6 +73,7 @@ fn flac_seek_starts_at_the_requested_pcm_sample() {
 struct FixtureState {
     release: AtomicBool,
     cut_requests: AtomicUsize,
+    short_requests: AtomicUsize,
     stop: AtomicBool,
 }
 
@@ -128,7 +129,17 @@ fn serve(mut socket: TcpStream, state: &FixtureState, long: &[u8], short: &[u8])
         if reader.read_line(&mut line)? == 0 || line == "\r\n" { break; }
     }
     let data = if id == "/short" { short } else { long };
-    let cut = id == "/bad" || (id == "/cut" && state.cut_requests.fetch_add(1, Ordering::Relaxed) < 2);
+    let attempt = (id == "/cut").then(|| state.cut_requests.fetch_add(1, Ordering::Relaxed));
+    if attempt == Some(1) || (id == "/short" && state.short_requests.fetch_add(1, Ordering::Relaxed) == 0) {
+        socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    }
+    if attempt == Some(2) {
+        // Reconnects can fail before sending even the FLAC signature.
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len())?;
+        return Ok(());
+    }
+    let cut = id == "/bad" || attempt == Some(0);
     write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n", data.len())?;
     for (index, chunk) in data.chunks(8192).enumerate() {
         if index * 8192 >= FRONTIER {
@@ -154,7 +165,7 @@ impl PlaybackProvider for HttpProvider {
     fn downloads(&self) -> Option<Arc<crate::downloads::DownloadStore>> { None }
     fn open_audio<'a>(&'a self, id: &'a str, _: &'a StreamingQuality) -> ProviderResult<'a, reqwest::Response> {
         Box::pin(async move {
-            self.client.get(format!("{}/{}", self.url, id)).send().await.map_err(|e| e.to_string())
+            self.client.get(format!("{}/{}", self.url, id)).send().await.and_then(reqwest::Response::error_for_status).map_err(|e| e.to_string())
         })
     }
     fn scrobble<'a>(&'a self, _: &'a str, _: bool) -> ProviderResult<'a, ()> { Box::pin(async { Ok(()) }) }
@@ -270,7 +281,7 @@ fn progressive_seek_and_playback_races() {
     engine.send(AudioCommand::Seek(60.0));
     wait(&engine, "seek stays pending across reconnect", |state| state.is_loading && state.position_secs == 60.0);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while fixture.state.cut_requests.load(Ordering::Relaxed) < 3 {
+    while fixture.state.cut_requests.load(Ordering::Relaxed) < 4 {
         assert!(Instant::now() < deadline, "cut stream was not reopened");
         thread::sleep(Duration::from_millis(10));
     }
