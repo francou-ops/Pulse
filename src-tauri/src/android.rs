@@ -182,6 +182,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                             if let Some(start_index) = songs.iter().position(|song| Some(song.id.as_str()) == reply["value"].as_str()) {
                                 state.audio.send(AudioCommand::PlayQueue {
                                     songs, start_index, position: None, original: false, paused: false,
+                                    offline_only: true,
                                 });
                             }
                         }

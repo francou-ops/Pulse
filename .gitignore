@@ -38,3 +38,5 @@ src-tauri/gen/android/
 # Logs
 *.log
 npm-debug.log*
+
+native/target/

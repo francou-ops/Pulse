@@ -102,6 +102,13 @@ impl DownloadStore {
         }
     }
 
+    pub fn open_track(&self, song_id: &str) -> Option<(fs::File, DownloadedTrack)> {
+        let guard = self.index.lock().ok()?;
+        let track = guard.tracks.get(song_id)?.clone();
+        let file = fs::File::open(self.file_path(&guard, song_id)).ok()?;
+        (file.metadata().ok()?.len() == track.size_bytes).then_some((file, track))
+    }
+
     pub fn read_bytes(&self, song_id: &str) -> Option<(Vec<u8>, DownloadedTrack)> {
         let guard = self.index.lock().ok()?;
         let track = guard.tracks.get(song_id)?.clone();
@@ -118,6 +125,35 @@ impl DownloadStore {
         quality: StreamingQuality,
         bytes: &[u8],
     ) -> Result<DownloadedTrack, String> {
+        self.commit_track(song, quality, bytes.len() as u64, |path| {
+            fs::write(path, bytes).map_err(|e| format!("Error escribiendo archivo offline: {e}"))
+        })
+    }
+
+    pub fn stage_download(&self) -> Result<tempfile::NamedTempFile, String> {
+        fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        tempfile::Builder::new().prefix(".pulse-download-").tempfile_in(&self.dir).map_err(|e| e.to_string())
+    }
+
+    pub fn save_staged(
+        &self,
+        song: Song,
+        quality: StreamingQuality,
+        file: tempfile::NamedTempFile,
+    ) -> Result<DownloadedTrack, String> {
+        let size = file.as_file().metadata().map_err(|e| e.to_string())?.len();
+        self.commit_track(song, quality, size, |path| {
+            file.persist(path).map(|_| ()).map_err(|error| error.to_string())
+        })
+    }
+
+    fn commit_track(
+        &self,
+        song: Song,
+        quality: StreamingQuality,
+        size_bytes: u64,
+        write: impl FnOnce(&std::path::Path) -> Result<(), String>,
+    ) -> Result<DownloadedTrack, String> {
         let _ = fs::create_dir_all(&self.dir);
         let mut guard = self.index.lock().map_err(|_| "Índice bloqueado")?;
         let old = guard
@@ -127,7 +163,7 @@ impl DownloadStore {
         let mut next = guard.clone();
         next.generations.insert(song.id.clone(), rand::random());
         let path = self.file_path(&next, &song.id);
-        fs::write(&path, bytes).map_err(|e| format!("Error escribiendo archivo offline: {e}"))?;
+        write(&path)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -136,7 +172,7 @@ impl DownloadStore {
             song: song.clone(),
             quality_label: quality.display_label().to_string(),
             quality,
-            size_bytes: bytes.len() as u64,
+            size_bytes,
             downloaded_at: now,
         };
         next.tracks.insert(song.id, track.clone());

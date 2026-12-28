@@ -1,0 +1,1317 @@
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Medium.ttf";
+import "fonts/Inter-SemiBold.ttf";
+import "fonts/Inter-Bold.ttf";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { DiscoverItem, RequestAlbumPanel, RequestPage, SearchField, TrackFilterBar } from "discovery.slint";
+export { DiscoverItem }
+import { SettingsPage } from "settings.slint";
+import { ConnectPanel } from "connect.slint";
+import { IconButton, Cover, AlbumCard, MenuItem, RangeBar, Pill, QualityOption, TrackRow, ActivityCard,
+    LibraryRow, RequestPreview, PlaylistOption } from "widgets.slint";
+export { LibraryRow, RequestPreview, PlaylistOption }
+
+export struct GridSection { title: string, count: int }
+export struct GridRow { first: int, count: int, title: string, row: int, headings-before: int }
+export struct Lyric { time: float, text: string }
+export struct QueueRow { title: string, artist: string }
+
+global Formats {
+    out property <[string]> names: ["Original", "MP3 320", "MP3 192", "MP3 128"];
+    out property <[string]> playback: ["FLAC / sin transcodificar", "Alta calidad", "Equilibrado", "Ahorro de datos · universal"];
+    out property <[string]> offline: ["Sin pérdida · mayor espacio", "Alta calidad · recomendado", "Equilibrado · menos espacio", "Ahorro máximo · universal"];
+}
+
+export component PulseWindow inherits Window {
+    title: "Pulse Native";
+    preferred-width: 1220px; preferred-height: 780px;
+    min-width: 900px; min-height: 620px;
+    background: #0b0b0f;
+    default-font-size: 14px;
+    default-font-family: "Inter";
+    in property <bool> macos-overlay;
+    in property <string> navigation-section;
+    in property <string> server-user;
+    in property <int> account-epoch;
+    in property <string> app-version;
+    in property <string> settings-message;
+    in property <bool> settings-failed;
+    in property <bool> settings-busy;
+    private property <int> settings-tab;
+    in-out property <bool> connection-open;
+    in property <bool> plex-waiting;
+    in property <[string]> plex-choices;
+    in property <string> connection-message;
+    callback start-plex();
+    callback cancel-plex();
+    callback pick-plex(int);
+    in property <bool> scrobble: true;
+    in property <bool> relay-key-saved;
+    in property <string> cache-size: "Calculando…";
+    in property <string> cache-items;
+    callback settings-action(string);
+    callback settings-preference(string, bool);
+    in property <bool> track-rows;
+    in property <bool> playlists-screen;
+    in property <bool> collection;
+    in property <bool> collection-playlist;
+    in property <image> collection-art;
+    in property <string> collection-description;
+    in property <int> favorite-count;
+    in property <[string]> genres;
+    in property <string> genre;
+    in property <[PlaylistOption]> playlist-options;
+    in property <string> download-size;
+    in-out property <bool> prefer-offline;
+    in property <bool> transcoding;
+    in-out property <int> streaming-quality;
+    in-out property <int> download-quality;
+    in property <string> relay-url;
+    in property <[RequestPreview]> activity-jobs;
+    in property <bool> request-active-jobs;
+    in property <bool> artist-grid;
+    callback artist-center-changed(int);
+    in property <[image]> activity-covers;
+    in property <[RequestPreview]> local-jobs;
+    in property <string> activity-error;
+    in property <string> local-id;
+    in property <string> local-title;
+    in property <string> local-artist;
+    in property <float> local-progress: -1;
+    in-out property <bool> activity-open;
+    private property <int> activity-filter;
+    private property <bool> show-stack: request-enabled || local-jobs.length > 0;
+    private property <bool> create-playlist;
+    in-out property <bool> lyrics-open;
+    in property <bool> lyrics-loading;
+    in property <[Lyric]> lyrics-lines;
+    in property <string> plain-lyrics;
+    in property <string> lyrics-message;
+    in property <int> active-lyric: -1;
+    in property <image> large-artwork;
+    in property <string> now-id;
+    in property <string> now-cover;
+    in property <float> duration-seconds;
+    in property <bool> can-seek;
+    in property <[QueueRow]> queue-rows;
+    in property <int> queue-index;
+    in-out property <bool> queue-open;
+    private property <bool> apply-quality-now: true;
+    changed lyrics-open => { if (self.lyrics-open) { root.request-lyrics(); } else { root.release-large-artwork(); } }
+    changed activity-open => { if (self.activity-open) { root.poll-requests(); } }
+    in property <image> glow-mask;
+    in property <bool> connected;
+    in property <bool> busy;
+    in property <string> screen-title: "Inicio";
+    in property <string> status;
+    in property <string> playback-error;
+    in property <[LibraryRow]> entries;
+    in property <[image]> cover-tiles;
+    in property <int> grid-headings;
+    in property <[GridSection]> grid-sections;
+    in property <[GridRow]> grid-rows;
+    in property <bool> home;
+    in property <bool> request-enabled;
+    in property <int> request-total;
+    in property <string> request-count;
+    in property <RequestPreview> request-preview;
+    in property <image> request-art;
+    in property <bool> can-load-more;
+    in property <bool> can-go-back;
+    in property <bool> can-go-forward;
+    in property <bool> has-song;
+    in property <string> now-title: "Nada reproduciéndose";
+    in property <string> now-artist;
+    in property <bool> now-has-album;
+    in property <bool> now-has-artist;
+    in property <string> quality-label;
+    in property <string> quality-detail;
+    in property <image> artwork;
+    in property <string> elapsed: "0:00";
+    in property <string> duration: "0:00";
+    in property <float> progress;
+    in property <bool> playing;
+    in property <bool> playback-loading;
+    in property <bool> favorite;
+    in-out property <bool> stream-only;
+    in property <bool> grid;
+    in property <bool> previous-page;
+    in property <string> server-label;
+    in property <string> server-url;
+    in property <int> view-id;
+    out property <int> columns: self.width >= 1536px ? 6 : self.width >= 1280px ? 5 : self.width >= 1024px ? 4 : 3;
+    in property <bool> album-grid;
+    in property <bool> shuffle;
+    in property <int> repeat-mode;
+    in property <float> volume: 0.8;
+    in property <color> accent: #a855f7;
+    private property <color> theme-accent: accent;
+    animate theme-accent { duration: 230ms; easing: ease-out; }
+    private property <bool> sidebar-open: true;
+    private property <float> unmuted-volume: 0.8;
+    changed columns => { root.reflow-grid(); }
+    callback connect(string, string, string, bool);
+    callback browse(string);
+    callback open-row(int, int, bool, bool);
+    callback load-more();
+    callback search(string);
+    callback earlier-page();
+    callback reflow-grid();
+    callback load-cover(int, int);
+    callback drag-window();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback adjust-volume(float);
+    callback toggle();
+    callback previous();
+    callback next();
+    callback seek(float);
+    callback toggle-favorite();
+    callback open-now(bool);
+    callback similar();
+    callback download();
+    callback track-action(int, int, string);
+    callback filter-genre(string);
+    callback new-playlist(string);
+    callback add-to-playlist(int, int, string);
+    callback select-quality(int, bool, bool);
+    callback save-relay(string, string);
+    callback prefer-copy(bool);
+    callback request-lyrics();
+    callback release-large-artwork();
+    callback seek-seconds(float);
+    callback poll-requests();
+    callback request-action(string, string);
+    callback play-queue-index(int);
+    function format-clock(value: float) -> string {
+        let seconds = floor(value);
+        let minutes = floor(seconds / 60);
+        let remainder = seconds - minutes * 60;
+        return "\{minutes}:" + (remainder < 10 ? "0" : "") + "\{remainder}";
+    }
+
+    in-out property <bool> spotlight-open;
+    private property <float> spotlight-transition: spotlight-open ? 1 : 0;
+    animate spotlight-transition {
+        duration: root.spotlight-open ? 190ms : 145ms;
+        easing: ease-out;
+    }
+    spotlight-release := Timer {
+        running: false; interval: 155ms;
+        triggered => {
+            self.stop();
+            if (!root.spotlight-open) {
+                root.spotlight-rows = [];
+                root.spotlight-art = [];
+                root.spotlight-query = "";
+                root.spotlight-message = "";
+            }
+        }
+    }
+    changed spotlight-open => {
+        if (self.spotlight-open) {
+            spotlight-release.stop();
+        } else {
+            root.spotlight-search("");
+            spotlight-release.start();
+            if (self.connected) { shortcuts.focus(); }
+        }
+    }
+    changed connected => { if (self.connected) { shortcuts.focus(); } }
+    in-out property <string> spotlight-query;
+    in-out property <[DiscoverItem]> spotlight-rows;
+    in-out property <[image]> spotlight-art;
+    in property <[DiscoverItem]> request-results;
+    in property <[image]> request-covers;
+    in-out property <string> request-query;
+    in-out property <bool> request-albums;
+    in-out property <bool> request-album-open;
+    in property <int> request-album-ticket;
+    in property <DiscoverItem> request-album-info;
+    in property <image> request-album-cover;
+    in property <[DiscoverItem]> request-album-tracks;
+    in property <bool> request-album-loading;
+    in property <bool> request-album-available;
+    in property <string> request-album-message;
+    in property <string> request-message;
+    callback request-search(string, bool);
+    callback request-result(int, string);
+    callback request-back();
+    callback toggle-spotlight();
+    in-out property <string> spotlight-message;
+    in property <string> track-filter;
+    in property <int> track-sort;
+    callback spotlight-search(string);
+    callback spotlight-play(string, int, bool);
+    callback filter-tracks(string, int);
+    callback play-visible(int, bool, bool);
+
+    function close-connection() {
+        if (!root.busy) {
+            root.connection-open = false;
+            root.cancel-plex();
+        }
+    }
+
+    shortcuts := FocusScope {
+        width: root.width; height: root.height;
+        init => { self.focus(); }
+        capture-key-pressed(event) => {
+            if (root.connected && !root.connection-open && (event.modifiers.control || event.modifiers.meta) && (event.text == "k" || event.text == "K")) {
+                root.toggle-spotlight();
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (root.connected && !root.connection-open && !root.spotlight-open && !root.activity-open
+                && event.text == " " && !event.repeat && !event.modifiers.control && !event.modifiers.meta) {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    if !connected: Rectangle {
+        if root.macos-overlay: TouchArea {
+            y: 0; height: 44px;
+            pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { root.drag-window(); } }
+        }
+        ConnectPanel {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 472px; height: 404px;
+            busy: root.busy; plex-waiting: root.plex-waiting; servers: root.plex-choices;
+            message: root.connection-message;
+            connect(url, user, credential, plex) => { root.connect(url, user, credential, plex); }
+            start-plex => { root.start-plex(); }
+            cancel-plex => { root.cancel-plex(); }
+            choose-plex(index) => { root.pick-plex(index); }
+        }
+    }
+
+    if connected: VerticalLayout {
+        HorizontalLayout {
+            Rectangle {
+                width: root.sidebar-open ? 224px : 78px;
+                animate width { duration: 200ms; }
+                background: #0f0f15;
+                Rectangle { x: parent.width - 1px; width: 1px; background: #ffffff0f; }
+                VerticalLayout {
+                    Rectangle {
+                        height: root.sidebar-open ? 44px : 74px;
+                        if root.macos-overlay: TouchArea {
+                            pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { root.drag-window(); } }
+                        }
+                        IconButton {
+                            x: root.sidebar-open ? parent.width - self.width - 12px : (parent.width - self.width) / 2;
+                            y: parent.height - self.height - 4px;
+                            icon: root.sidebar-open ? @image-url("icons/panel-left-close.svg") : @image-url("icons/panel-left-open.svg");
+                            tint: #ffffff66; label: root.sidebar-open ? "Colapsar barra lateral" : "Expandir barra lateral";
+                            activate => { root.sidebar-open = !root.sidebar-open; }
+                        }
+                    }
+                    VerticalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-bottom: 12px;
+                        Rectangle {
+                            height: 38px; border-radius: 12px; border-width: 1px; border-color: #ffffff12;
+                            background: search-hit.has-hover ? #ffffff14 : #ffffff0a;
+                            animate background { duration: 150ms; }
+                            search-hit := TouchArea {
+                                mouse-cursor: pointer; clicked => { root.toggle-spotlight(); }
+                            }
+                            Image {
+                                x: root.sidebar-open ? 12px : (parent.width - self.width) / 2;
+                                width: 14px; height: 14px; source: @image-url("icons/Search.svg"); colorize: #ffffff80;
+                            }
+                            if root.sidebar-open: Text {
+                                x: 36px; width: parent.width - 80px; height: parent.height;
+                                vertical-alignment: center; text: "Buscar"; color: #ffffff80; font-size: 12px;
+                            }
+                            if root.sidebar-open: Text {
+                                x: parent.width - 48px; width: 38px; height: parent.height;
+                                vertical-alignment: center; horizontal-alignment: right;
+                                text: root.macos-overlay ? "⌘ K" : "Ctrl K"; color: #ffffff66; font-size: 10px;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 4px;
+                        if root.sidebar-open: Text {
+                            x: 10px; height: 26px; vertical-alignment: center; text: "EXPLORAR";
+                            color: #ffffff4d; font-size: 10px; font-weight: 600; letter-spacing: 0.5px;
+                        }
+                        for item in [
+                            { name: "Inicio", action: "Inicio", heading: "", icon: @image-url("icons/Home.svg") },
+                            { name: "Pistas", action: "Pistas", heading: "", icon: @image-url("icons/ListMusic.svg") },
+                            { name: "Álbumes", action: "Álbumes", heading: "Biblioteca", icon: @image-url("icons/Disc3.svg") },
+                            { name: "Artistas", action: "Artistas", heading: "", icon: @image-url("icons/Mic2.svg") },
+                            { name: "Favoritos", action: "Favoritos", heading: "", icon: @image-url("icons/Heart.svg") },
+                            { name: "Playlists", action: "Playlists", heading: "", icon: @image-url("icons/ListMusic.svg") },
+                            { name: "Descargas", action: "Descargas", heading: "", icon: @image-url("icons/hard-drive.svg") },
+                            { name: "Pedir", action: "Solicitudes", heading: "Servicios", icon: @image-url("icons/Download.svg") },
+                        ]: VerticalLayout {
+                            if root.sidebar-open && item.heading != "": Text {
+                                x: 10px; height: 36px; vertical-alignment: bottom; text: item.heading;
+                                color: #ffffff73; font-size: 11px; font-weight: 600;
+                            }
+                            MenuItem {
+                                label: item.name; icon: item.icon; tint: root.theme-accent; expanded: root.sidebar-open;
+                                selected: root.navigation-section == item.action;
+                                activate => { root.browse(item.action); }
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Rectangle {
+                        height: root.sidebar-open ? 86px : 60px;
+                        Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+                        VerticalLayout {
+                            padding: 12px; spacing: 8px;
+                            if root.sidebar-open: HorizontalLayout {
+                                height: 20px; padding-left: 6px; spacing: 8px;
+                                Rectangle {
+                                    width: 8px; height: 20px;
+                                    Rectangle { width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: 4px; background: #34d399; }
+                                }
+                                Text {
+                                    text: root.server-label; color: #ffffff73; font-size: 11px;
+                                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                                }
+                                IconButton {
+                                    width: 22px; icon-size: 14px; icon: @image-url("icons/refresh-cw.svg");
+                                    tint: #ffffff66; label: "Sincronizar"; activate => { root.browse("refresh"); }
+                                }
+                            }
+                            MenuItem {
+                                label: "Ajustes"; icon: @image-url("icons/Settings.svg"); tint: #ffffff8c;
+                                expanded: root.sidebar-open; selected: root.navigation-section == "Ajustes";
+                                activate => { root.settings-tab = 0; root.browse("Ajustes"); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: max(1px, parent.width - (root.sidebar-open ? 224px : 78px));
+                horizontal-stretch: 1; clip: true;
+                Image {
+                    x: 0; y: 0; width: parent.width; height: 340px;
+                    source: root.glow-mask; image-fit: fill; colorize: root.theme-accent;
+                    animate colorize { duration: 700ms; }
+                }
+                VerticalLayout {
+                    Rectangle {
+                        height: 48px;
+                        if root.macos-overlay: TouchArea {
+                            pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { root.drag-window(); } }
+                        }
+                        if root.connected: Rectangle {
+                            x: 24px; y: 10px; width: 62px; height: 28px;
+                            IconButton {
+                                x: 0; y: 0; border-radius: 14px; background: #ffffff12; label: "Atrás"; enabled: root.can-go-back;
+                                icon: @image-url("icons/chevron-left.svg"); activate => { root.browse("back"); }
+                            }
+                            IconButton {
+                                x: 34px; y: 0; border-radius: 14px; background: #ffffff12; label: "Adelante"; enabled: root.can-go-forward;
+                                icon: @image-url("icons/chevron-right.svg"); activate => { root.browse("forward"); }
+                            }
+                        }
+                        if root.playback-error != "": Text {
+                            x: parent.width / 2; width: parent.width / 2 - 28px;
+                            text: root.playback-error; color: #fecaca; overflow: elide;
+                            font-size: 11px; horizontal-alignment: right;
+                        }
+                    }
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        padding-left: 28px; padding-right: 28px;
+                        if root.screen-title != "Ajustes" && (root.busy || root.status != ""): Text {
+                            text: root.busy ? "Cargando…" : root.status;
+                            color: #fecaca; wrap: word-wrap;
+                        }
+                        if !root.home && !root.collection && root.screen-title != "Descargas" && root.screen-title != "Ajustes" && root.screen-title != "Solicitudes": Rectangle {
+                            height: root.playlists-screen ? 68px : 48px;
+                            Text {
+                                x: 0; y: 0;
+                                text: root.playlists-screen ? "Tu biblioteca" : root.screen-title;
+                                color: #ffffff; font-size: 30px; height: 36px;
+                                font-weight: 700; letter-spacing: -0.75px;
+                            }
+                            if root.playlists-screen && root.transcoding: IconButton {
+                                x: 182px; y: 4px; icon: @image-url("icons/plus.svg"); icon-size: 22px;
+                                label: "Crear playlist"; activate => { root.create-playlist = !root.create-playlist; }
+                            }
+                            if root.playlists-screen: IconButton {
+                                x: parent.width - 34px; y: 4px; icon: @image-url("icons/Settings.svg");
+                                label: "Ajustes"; activate => { root.settings-tab = 0; root.browse("Ajustes"); }
+                            }
+                        }
+                        if root.playlists-screen && root.create-playlist && root.transcoding: HorizontalLayout {
+                            height: 38px; spacing: 8px;
+                            playlist-name := LineEdit {
+                                placeholder-text: "Nombre de la playlist"; horizontal-stretch: 1;
+                                accepted(value) => { if (value != "") { root.new-playlist(value); root.create-playlist = false; } }
+                            }
+                            Button { text: "Crear"; clicked => { if (playlist-name.text != "") { root.new-playlist(playlist-name.text); root.create-playlist = false; } } }
+                        }
+                        if root.playlists-screen && root.entries.length == 0: Text {
+                            height: 100px; vertical-alignment: center; horizontal-alignment: center;
+                            text: "Aún no hay playlists"; color: #ffffff73; font-size: 14px;
+                        }
+                        if root.screen-title == "Ajustes": SettingsPage {
+                            accent: root.theme-accent; version: root.app-version; initial-tab: root.settings-tab;
+                            server-label: root.server-label; server-url: root.server-url; server-user: root.server-user;
+                            transcoding: root.transcoding; streaming-quality: root.streaming-quality;
+                            download-quality: root.download-quality; prefer-offline: root.prefer-offline;
+                            scrobble: root.scrobble; force-original: root.stream-only;
+                            relay-url: root.relay-url; relay-key-saved: root.relay-key-saved;
+                            busy: root.settings-busy; message: root.settings-message; failed: root.settings-failed;
+                            cache-size: root.cache-size; cache-items: root.cache-items;
+                            choose-quality(index, download) => { root.select-quality(index, false, download); }
+                            set-preference(name, value) => { root.settings-preference(name, value); }
+                            save-relay(url, key) => { root.save-relay(url, key); }
+                            action(name) => {
+                                if (name == "connect-server") { root.queue-open = false; root.cancel-plex(); root.connection-open = true; }
+                                else { root.settings-action(name); }
+                            }
+                        }
+                        if root.screen-title == "Solicitudes": RequestPage {
+                            enabled: root.request-enabled; accent: root.theme-accent;
+                            albums <=> root.request-albums; query <=> root.request-query;
+                            results: root.request-results; covers: root.request-covers; jobs: root.activity-jobs; job-covers: root.activity-covers;
+                            message: root.request-message; activity-error: root.activity-error; active-jobs: root.request-active-jobs;
+                            search(query, albums) => { root.request-search(query, albums); }
+                            result-action(index, action) => { root.request-result(index, action); }
+                            activity => { root.activity-open = true; }
+                            refresh => { root.poll-requests(); }
+                            configure => { root.settings-tab = 1; root.browse("Ajustes"); }
+                            job-action(id, action) => { root.request-action(id, action); }
+                        }
+                        if root.screen-title == "Favoritos" && root.favorite-count > 0: Text {
+                            height: 23px; font-size: 13px; color: #ffffff80;
+                            text: root.favorite-count + (root.favorite-count == 1 ? " canción" : " canciones");
+                        }
+                        if root.screen-title == "Pistas" || root.screen-title == "Favoritos": HorizontalLayout {
+                            height: 42px; alignment: start; spacing: 8px;
+                            Pill {
+                                width: 124px; height: 32px; selected: true; enabled: root.entries.length > 0;
+                                label: "Reproducir"; icon: @image-url("icons/Play.svg");
+                                activate => { root.play-visible(root.view-id, false, root.stream-only); }
+                            }
+                            Pill {
+                                width: 114px; height: 32px; enabled: root.entries.length > 0;
+                                label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg");
+                                activate => { root.play-visible(root.view-id, true, root.stream-only); }
+                            }
+                        }
+                        if root.screen-title == "Pistas": TrackFilterBar {
+                            height: 47px; query: root.track-filter; selected-sort: root.track-sort;
+                            filter(query, order) => { root.filter-tracks(query, order); }
+                        }
+                        if root.screen-title == "Favoritos" && root.genres.length > 0: ScrollView {
+                            height: 42px; vertical-stretch: 0;
+                            vertical-scrollbar-policy: always-off; horizontal-scrollbar-policy: as-needed;
+                            viewport-width: max(self.visible-width, chips.preferred-width);
+                            chips := HorizontalLayout {
+                                y: 0; height: 26px; spacing: 8px; alignment: start;
+                                Pill { label: "Todos"; selected: root.genre == ""; activate => { root.filter-genre(""); } }
+                                for genre in root.genres: Pill {
+                                    label: genre; selected: root.genre == genre; activate => { root.filter-genre(genre); }
+                                }
+                            }
+                        }
+                        if root.screen-title == "Favoritos" && root.favorite-count == 0: Text {
+                            height: 100px; vertical-alignment: center; horizontal-alignment: center;
+                            text: "Aún no tienes canciones favoritas."; color: #ffffff73;
+                        }
+                        if root.collection: Rectangle {
+                            height: 224px;
+                            Cover {
+                                x: 0; y: 4px; width: 176px; height: 176px; radius: 16px;
+                                artwork: root.collection-art;
+                            }
+                            VerticalLayout {
+                                x: 200px; y: 4px; width: parent.width - 200px; height: 176px;
+                                spacing: 8px; alignment: end;
+                                Text {
+                                    text: root.collection-playlist ? "PLAYLIST" : "ÁLBUM";
+                                    color: #ffffff73; font-size: 11px; letter-spacing: 1px; font-weight: 600;
+                                }
+                                Text { text: root.screen-title; color: #ffffff; font-size: 36px; font-weight: 700; letter-spacing: -0.9px; overflow: elide; }
+                                Text { text: root.collection-description; color: #ffffff66; font-size: 12px; overflow: elide; }
+                                Rectangle { height: 0px; }
+                                if root.entries.length > 0: HorizontalLayout {
+                                    height: 40px; alignment: start;
+                                    Pill {
+                                        height: 40px; label: "Reproducir"; icon: @image-url("icons/Play.svg"); selected: true;
+                                        activate => { root.open-row(root.view-id, -1, root.stream-only, false); }
+                                    }
+                                }
+                            }
+                            Rectangle { x: 0; y: 205px; height: 1px; background: #ffffff0f; }
+                        }
+                        if root.screen-title == "Descargas": VerticalLayout {
+                            horizontal-stretch: 1; spacing: 12px; alignment: start;
+                            HorizontalLayout {
+                                height: 40px; alignment: start; spacing: 10px;
+                                Image { width: 24px; height: 24px; source: @image-url("icons/Download.svg"); colorize: root.theme-accent; }
+                                Text { text: "Descargas"; color: #ffffff; font-size: 24px; font-weight: 700; }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px; height: 76px;
+                                for stat in [
+                                    { value: "\{root.entries.length}", description: "Canciones descargadas" },
+                                    { value: root.download-size, description: "Espacio utilizado" },
+                                ]: Rectangle {
+                                    horizontal-stretch: 1; border-radius: 16px; background: #ffffff0d;
+                                    VerticalLayout {
+                                        padding: 16px; spacing: 2px;
+                                        Text { text: stat.value; color: #ffffff; font-size: 20px; font-weight: 600; }
+                                        Text { text: stat.description; color: #ffffff80; font-size: 12px; }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 2px; }
+                            Rectangle {
+                                height: 164px; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #ffffff08;
+                                VerticalLayout {
+                                    padding: 16px; spacing: 8px;
+                                    Text { text: "CALIDAD POR DEFECTO PARA DESCARGAS"; color: #ffffff80; font-size: 12px; font-weight: 600; letter-spacing: 0.6px; }
+                                    HorizontalLayout {
+                                        spacing: 8px; height: 58px;
+                                        for index in (root.transcoding ? 4 : 1): QualityOption {
+                                            label: index == 0 ? "Original" : Formats.names[index];
+                                            detail: Formats.offline[index]; bordered: true; accent: root.theme-accent;
+                                            active: index == (root.transcoding ? root.download-quality : 0);
+                                            horizontal-stretch: 1;
+                                            activate => { if (root.transcoding) { root.select-quality(index, false, true); } }
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: #ffffff1a; }
+                                    CheckBox {
+                                        text: "Preferir copia descargada";
+                                        checked: root.prefer-offline;
+                                        toggled => { root.prefer-offline = self.checked; root.prefer-copy(self.checked); }
+                                    }
+                                }
+                            }
+                            if root.entries.length == 0: Rectangle {
+                                height: 152px; border-radius: 16px; border-width: 1px; border-color: #ffffff0f; background: #ffffff04;
+                                VerticalLayout {
+                                    alignment: center; spacing: 8px;
+                                    Rectangle {
+                                        height: 30px;
+                                        Image { width: 30px; height: 30px; source: @image-url("icons/hard-drive.svg"); colorize: #ffffff45; }
+                                    }
+                                    Text { text: "Aún no tienes canciones descargadas"; color: #ffffffb3; horizontal-alignment: center; font-weight: 500; }
+                                    Text { text: "Usa el menú de una canción para guardarla sin conexión."; color: #ffffff73; horizontal-alignment: center; font-size: 12px; }
+                                }
+                            }
+                        }
+                        if root.grid: cover-grid := ScrollView {
+                            property <int> generation: root.view-id;
+                            property <length> card-width: (self.visible-width - (root.columns - 1) * 20px) / root.columns;
+                            property <length> pitch: self.card-width + 66px;
+                            property <length> summary-height: !root.home ? 0px : root.has-song || root.show-stack ? 260px : 100px;
+                            viewport-height: max(self.visible-height, self.summary-height + root.grid-rows.length * self.pitch + root.grid-headings * 44px);
+                            viewport-width: self.visible-width;
+                            horizontal-scrollbar-policy: always-off;
+                            changed generation => { self.viewport-y = 0px; }
+                            // Reading geometry from a change tracker here can re-enter the parent layout
+                            // when the conditional grid is mounted. Update the cache priority after input.
+                            scrolled => {
+                                if (root.artist-grid) {
+                                    let center = floor((-self.viewport-y + self.visible-height / 2) / self.pitch);
+                                    root.artist-center-changed(max(0, center * root.columns + floor(root.columns / 2)));
+                                }
+                            }
+                            vertical-stretch: 1;
+                            if root.home: Rectangle {
+                                width: cover-grid.visible-width; y: 0; height: cover-grid.summary-height;
+                                VerticalLayout {
+                                    alignment: start;
+                                    Text { text: "Inicio"; color: #ffffff; font-size: 30px; font-weight: 700; height: 36px; letter-spacing: -0.75px; }
+                                    Rectangle { height: 4px; }
+                                    Text {
+                                        text: "Tu música en alta fidelidad desde " + root.server-url;
+                                        color: #ffffff73; font-size: 14px; height: 20px; overflow: elide;
+                                    }
+                                    if root.has-song || root.show-stack: Rectangle {
+                                        height: 36px;
+                                    }
+                                    if root.has-song || root.show-stack: HorizontalLayout {
+                                        height: 132px; width: min(parent.width, 768px); alignment: start; spacing: 12px;
+                                        if root.has-song: Rectangle {
+                                            width: (parent.width - 12px) / 2; height: 132px;
+                                            border-radius: 16px; border-width: 1px; border-color: #ffffff1a;
+                                            background: resume-hit.has-hover ? #ffffff0d : transparent;
+                                            animate background { duration: 150ms; }
+                                            Cover {
+                                                x: 11px; y: (parent.height - self.height) / 2;
+                                                width: 52px; height: 52px; radius: 8px; artwork: root.artwork;
+                                            }
+                                            VerticalLayout {
+                                                x: 75px; width: max(1px, parent.width - 110px); height: parent.height;
+                                                alignment: center;
+                                                Text { text: "Continuar desde " + root.elapsed; color: #ffffff; font-size: 14px; font-weight: 700; overflow: elide; }
+                                                Text { text: root.now-title + " · " + root.now-artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
+                                            }
+                                            Image {
+                                                x: parent.width - 27px; width: 16px; height: 16px;
+                                                source: @image-url("icons/PlayOutline.svg"); colorize: #ffffff99;
+                                            }
+                                            resume-hit := TouchArea { mouse-cursor: pointer; clicked => { if (!root.playing) { root.toggle(); } } }
+                                        }
+                                        if root.show-stack: Rectangle {
+                                            width: (parent.width - 12px) / 2; height: 132px;
+                                            property <bool> local: root.local-title != "";
+                                            property <bool> has-item: root.request-total > 0 || root.local-jobs.length > 0;
+                                            property <RequestPreview> job: self.local ?
+                                                { title: root.local-title, artist: root.local-artist,
+                                                  status: root.local-progress >= 0 ? "Descargando · \{round(root.local-progress * 100)}%" : "Descargando",
+                                                  progress: root.local-progress, id: "", detail: "", active: true, failed: false }
+                                                : root.request-total > 0 ? root.request-preview : root.local-jobs[0];
+                                            property <length> stack-height: !self.has-item ? 44px : self.job.progress >= 0 ? 120px : 112px;
+                                            if root.request-total + root.local-jobs.length > 2: Rectangle { x: 14px; y: 12px; width: parent.width - 28px; height: parent.stack-height; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #1e1c24; }
+                                            if root.request-total + root.local-jobs.length > 1: Rectangle { x: 6px; y: 6px; width: parent.width - 12px; height: parent.stack-height; border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #232129; }
+                                            stack-front := Rectangle {
+                                                x: 0; y: 0; height: parent.stack-height;
+                                                property <bool> has-item: parent.has-item;
+                                                property <RequestPreview> job: parent.job;
+                                                border-radius: 16px; border-width: 1px; border-color: #ffffff1a; background: #211f27;
+                                                VerticalLayout {
+                                                    padding: 12px; spacing: 6px; alignment: start;
+                                                    HorizontalLayout {
+                                                        height: 20px; spacing: 4px;
+                                                        Text { text: root.local-title != "" || !root.request-enabled ? "Descargas" : "Solicitudes"; color: #ffffff; font-weight: 600; font-size: 14px; horizontal-stretch: 1; }
+                                                        Text { text: root.local-title != "" || !root.request-enabled ? "\{root.local-jobs.length} en cola" : root.request-count; color: #ffffff8c; font-size: 12px; }
+                                                        Image { width: 14px; height: 14px; source: @image-url("icons/chevron-right.svg"); colorize: #ffffff8c; }
+                                                    }
+                                                    if stack-front.has-item: HorizontalLayout {
+                                                        height: 36px; spacing: 10px;
+                                                        Rectangle {
+                                                            width: 36px; height: 36px; border-radius: 10px; background: #050507;
+                                                            Image { width: 16px; height: 16px; source: @image-url("icons/Download.svg"); colorize: #ffffff55; }
+                                                            if root.local-title == "" && root.request-art.width > 0: Image {
+                                                                x: 0; y: 0; width: parent.width; height: parent.height;
+                                                                source: root.request-art; image-fit: fill;
+                                                            }
+                                                        }
+                                                        VerticalLayout {
+                                                            alignment: center;
+                                                            Text { text: stack-front.job.title; color: #ffffff; font-weight: 600; font-size: 14px; overflow: elide; }
+                                                            Text { text: stack-front.job.artist; color: #ffffff8c; font-size: 12px; overflow: elide; }
+                                                        }
+                                                    }
+                                                    if stack-front.has-item: Text {
+                                                        text: stack-front.job.status; color: stack-front.job.failed ? #fda4af : root.theme-accent; font-size: 12px;
+                                                    }
+                                                    if stack-front.has-item && stack-front.job.progress >= 0: Rectangle {
+                                                        height: 6px; border-radius: 3px; background: #ffffff26;
+                                                        Rectangle { x: 0; width: parent.width * stack-front.job.progress; height: 6px; border-radius: 3px; background: root.theme-accent; }
+                                                    }
+                                                }
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.activity-open = true; } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for row in root.grid-rows: Rectangle {
+                                width: cover-grid.visible-width;
+                                property <length> heading-height: row.title == "" ? 0px : 44px;
+                                y: cover-grid.summary-height + row.row * cover-grid.pitch + row.headings-before * 44px;
+                                height: cover-grid.pitch + self.heading-height;
+                                // Mount only the visible cards plus a small margin for trackpad scrolling.
+                                property <bool> near: self.y + self.height + 128px >= -cover-grid.viewport-y
+                                    && self.y - 128px <= -cover-grid.viewport-y + cover-grid.visible-height;
+                                if self.near: row-body := Rectangle {
+                                    property <length> heading-height: parent.heading-height;
+                                    if row.title != "": Text {
+                                        x: 0; y: 0; height: 28px; text: row.title; color: #fffffff2;
+                                        font-size: 18px; font-weight: 600; letter-spacing: -0.45px;
+                                    }
+                                    for column in row.count: AlbumCard {
+                                        x: column * (cover-grid.card-width + 20px); y: row-body.heading-height;
+                                        width: cover-grid.card-width; height: self.width + 46px;
+                                        index: row.first + column; generation: root.view-id;
+                                        entry: root.entries[self.index]; artwork: root.cover-tiles[self.index];
+                                        can-play: root.album-grid;
+                                        request-cover => { root.load-cover(self.generation, self.index); }
+                                        activate(play) => { root.open-row(self.generation, self.index, root.stream-only, play); }
+                                    }
+                                }
+                            }
+                        }
+                        if !root.grid && root.track-rows: ListView {
+                            property <int> generation: root.view-id;
+                            changed generation => { self.viewport-y = 0px; }
+                            vertical-stretch: 1;
+                            for row[position] in root.entries: TrackRow {
+                                entry: row; artwork: root.cover-tiles[position]; generation: root.view-id; index: position;
+                                current: root.now-id != "" && row.song-id == root.now-id; playing: root.playing;
+                                accent: root.theme-accent; from-downloads: root.screen-title == "Descargas";
+                                playlist-writes: root.transcoding; playlists: root.playlist-options;
+                                request-cover => { root.load-cover(self.generation, self.index); }
+                                play => { root.open-row(self.generation, self.index, root.stream-only, true); }
+                                action(kind) => { root.track-action(self.generation, self.index, kind); }
+                                add-to-playlist(playlist) => { root.add-to-playlist(self.generation, self.index, playlist); }
+                            }
+                        }
+                        if !root.grid && !root.track-rows && root.screen-title != "Ajustes" && root.screen-title != "Solicitudes": ListView {
+                            property <int> generation: root.view-id;
+                            changed generation => { self.viewport-y = 0px; }
+                            vertical-stretch: 1;
+                            for row[index] in root.entries: Rectangle {
+                                height: 55px; border-radius: 8px;
+                                background: cell.has-hover ? #ffffff0f : transparent;
+                                animate background { duration: 150ms; }
+                                VerticalLayout {
+                                    padding-left: 12px; alignment: center;
+                                    Text { text: row.title; color: #fffffff2; font-size: 14px; overflow: elide; }
+                                    Text { text: row.subtitle; color: #ffffff8c; overflow: elide; font-size: 12px; }
+                                }
+                                cell := TouchArea { mouse-cursor: pointer; clicked => { root.open-row(root.view-id, index, root.stream-only, false); } }
+                            }
+                        }
+                        if root.can-load-more || root.previous-page: HorizontalLayout {
+                            height: 40px; spacing: 10px; alignment: end;
+                            if root.previous-page: Button { text: "Página anterior"; clicked => { root.earlier-page(); } }
+                            if root.can-load-more: Button { text: "Página siguiente"; clicked => { root.load-more(); } }
+                        }
+                    }
+                }
+            }
+        }
+        dock := Rectangle {
+            height: 80px; background: #0d0d12;
+            property <length> left-width: max(220px, (self.width - 32px) * 0.30);
+            property <length> right-width: 240px;
+            property <length> controls-width: min(520px, self.width - 2 * (max(self.left-width, self.right-width) + 24px));
+            Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+            Cover { x: 16px; y: 16px; width: 48px; height: 48px; radius: 8px; artwork: root.artwork; }
+            Rectangle {
+                x: 76px; y: 0; height: parent.height; width: parent.left-width - 60px;
+                VerticalLayout {
+                    x: 0; width: parent.width - (root.has-song ? 40px : 0px); height: parent.height;
+                    alignment: center;
+                    HorizontalLayout {
+                        height: 22px; spacing: 8px; alignment: start;
+                        Rectangle {
+                            max-width: max(32px, parent.width - (root.quality-label == "" ? 0px : root.quality-detail == "" ? 65px : 137px));
+                            horizontal-stretch: 1;
+                            preferred-width: dock-title.preferred-width;
+                            dock-title := Text {
+                                width: parent.width; height: parent.height;
+                                text: root.now-title; font-size: root.has-song ? 13px : 12px;
+                                font-weight: root.has-song ? 600 : 400; color: root.has-song ? #ffffff : #ffffff59;
+                                overflow: elide; vertical-alignment: center;
+                            }
+                            TouchArea { enabled: root.has-song && root.now-has-album; mouse-cursor: pointer; clicked => { root.open-now(false); } }
+                        }
+                        if root.quality-label != "": Rectangle {
+                            width: root.quality-detail == "" ? 54px : 124px; height: 21px; border-radius: 6px; border-width: 1px;
+                            border-color: quality-hit.has-hover ? #ffffff40 : #ffffff1f;
+                            background: quality-hit.has-hover ? #ffffff1f : #ffffff0f;
+                            HorizontalLayout {
+                                height: parent.height; alignment: center; padding-left: 6px; padding-right: 6px; spacing: 4px;
+                                Text { text: root.quality-label; color: root.theme-accent; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                if root.quality-detail != "": Text { text: root.quality-detail; color: #ffffff8c; font-size: 10.5px; font-weight: 500; vertical-alignment: center; }
+                            }
+                            quality-hit := TouchArea {
+                                mouse-cursor: pointer;
+                                accessible-role: button; accessible-label: "Calidad de audio";
+                                accessible-action-default => { quality-menu.show(); }
+                                clicked => { quality-menu.show(); }
+                            }
+                            quality-menu := PopupWindow {
+                                x: 0; y: root.transcoding ? -260px : -94px;
+                                width: 236px; height: root.transcoding ? 248px : 82px;
+                                close-policy: close-on-click-outside;
+                                Rectangle {
+                                    width: parent.width; height: parent.height;
+                                    border-radius: 12px; border-width: 1px; border-color: #ffffff1c; background: #16161f;
+                                    VerticalLayout {
+                                        padding: 8px; spacing: 4px; alignment: start;
+                                        Text { text: "CALIDAD DE AUDIO"; color: #ffffff73; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; height: 20px; }
+                                        for index in (root.transcoding ? 4 : 1): QualityOption {
+                                            height: 40px; label: Formats.names[index]; detail: Formats.playback[index]; accent: root.theme-accent;
+                                            active: index == (root.transcoding ? root.streaming-quality : 0);
+                                            activate => { root.select-quality(index, root.apply-quality-now, false); quality-menu.close(); }
+                                        }
+                                        if root.transcoding: CheckBox {
+                                            text: "Aplicar ahora"; checked <=> root.apply-quality-now;
+                                        }
+                                        if root.transcoding: Text {
+                                            text: root.apply-quality-now ? "Recarga en el segundo actual" : "Desde la siguiente canción";
+                                            color: #ffffff66; font-size: 10px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 16px;
+                        Text { width: parent.width; text: root.now-artist; color: #ffffff80; overflow: elide; font-size: 11.5px; }
+                        TouchArea { enabled: root.has-song && root.now-has-artist; mouse-cursor: pointer; clicked => { root.open-now(true); } }
+                    }
+                }
+                if root.has-song: IconButton {
+                    x: parent.width - 28px; y: (parent.height - self.height) / 2;
+                    label: root.favorite ? "Quitar de favoritos" : "Favorito";
+                    icon: root.favorite ? @image-url("icons/HeartFilled.svg") : @image-url("icons/Heart.svg");
+                    tint: root.favorite ? root.theme-accent : #ffffff59; activate => { root.toggle-favorite(); }
+                }
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2; y: 0px;
+                width: parent.controls-width; height: parent.height;
+                HorizontalLayout {
+                    x: 0; y: 12px; height: 36px; alignment: center; spacing: 16px;
+                    IconButton { width: 15px; height: 36px; icon-size: 15px; label: "Aleatorio"; icon: @image-url("icons/Shuffle.svg"); tint: root.shuffle ? root.theme-accent : #ffffff66; activate => { root.toggle-shuffle(); } }
+                    IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Anterior"; enabled: root.has-song; icon: @image-url("icons/SkipBack.svg"); activate => { root.previous(); } }
+                    IconButton {
+                        prominent: true; enabled: root.has-song;
+                        label: root.playback-loading ? "Cargando…" : root.playing ? "Pausar" : "Reproducir";
+                        icon: root.playback-loading ? @image-url("icons/loader.svg")
+                            : root.playing ? @image-url("icons/Pause.svg") : @image-url("icons/Play.svg");
+                        activate => { root.toggle(); }
+                    }
+                    IconButton { width: 18px; height: 36px; icon-size: 18px; label: "Siguiente"; enabled: root.has-song; icon: @image-url("icons/SkipForward.svg"); activate => { root.next(); } }
+                    IconButton {
+                        width: 15px; height: 36px; icon-size: 15px; label: "Repetir";
+                        icon: root.repeat-mode == 2 ? @image-url("icons/Repeat1.svg") : @image-url("icons/Repeat.svg");
+                        tint: root.repeat-mode == 0 ? #ffffff66 : root.theme-accent; activate => { root.cycle-repeat(); }
+                    }
+                }
+                if root.playback-loading: Text {
+                    x: 0; y: 44px; width: parent.width; height: 12px;
+                    horizontal-alignment: center;
+                    text: "Cargando…"; color: #ffffff73; font-size: 10px;
+                }
+                Rectangle {
+                    x: 0; y: 55px; height: 16px;
+                    Text {
+                        x: 0; width: 36px; height: parent.height;
+                        horizontal-alignment: right; vertical-alignment: center;
+                        text: seek-bar.dragging ? root.format-clock(root.duration-seconds * seek-bar.shown) : root.elapsed;
+                        color: #ffffff73; font-size: 10.5px;
+                    }
+                    seek-bar := RangeBar {
+                        x: 46px; width: parent.width - 92px;
+                        label: "Progreso de reproducción"; enabled: root.can-seek;
+                        value: root.progress; tint: root.theme-accent; scrubbing: true; commit(value) => { root.seek(value); }
+                    }
+                    Text {
+                        x: parent.width - 36px; width: 36px; height: parent.height;
+                        vertical-alignment: center; text: root.duration; color: #ffffff73; font-size: 10.5px;
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - self.width - 16px; y: 26px; width: parent.right-width; height: 28px;
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    IconButton {
+                        label: "Letras"; enabled: root.has-song; tint: root.lyrics-open ? root.theme-accent : #ffffff73;
+                        icon: @image-url("icons/Mic2.svg");
+                        activate => { root.lyrics-open = !root.lyrics-open; root.queue-open = false; }
+                    }
+                    IconButton {
+                        label: "Cola de reproducción"; tint: root.queue-open ? root.theme-accent : #ffffff73;
+                        icon: @image-url("icons/ListMusic.svg"); activate => { root.queue-open = !root.queue-open; }
+                    }
+                    IconButton { label: "Similares"; enabled: root.has-song; tint: #ffffff73; icon: @image-url("icons/AudioLines.svg"); activate => { root.similar(); } }
+                    IconButton { label: "Descargar"; enabled: root.has-song; tint: #ffffff73; icon: @image-url("icons/Download.svg"); activate => { root.download(); } }
+                    Rectangle {
+                        width: 106px; height: 28px;
+                        IconButton {
+                            x: 0; y: 6px; width: 16px; label: root.volume > 0 ? "Silenciar" : "Restaurar volumen";
+                            icon: root.volume > 0 ? @image-url("icons/Volume2.svg") : @image-url("icons/volume-x.svg");
+                            tint: #ffffff80;
+                            wheel(event) => {
+                                if (event.delta-y == 0px) { return reject; }
+                                root.adjust-volume(clamp(root.volume + clamp(event.delta-y / 60px, -2, 2) * 0.04, 0, 1));
+                                return accept;
+                            }
+                            activate => {
+                                if (root.volume > 0) { root.unmuted-volume = root.volume; root.adjust-volume(0); }
+                                else { root.adjust-volume(root.unmuted-volume); }
+                            }
+                        }
+                        RangeBar {
+                            x: 22px; y: 0; height: 28px; width: 80px;
+                            value: root.volume; label: "Volumen"; commit(value) => { root.adjust-volume(value); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.connected && root.connection-open: Rectangle {
+        x: 0; y: root.macos-overlay ? 38px : 0px;
+        width: root.width; height: root.height - self.y;
+        background: #000000a6;
+        TouchArea { clicked => { root.close-connection(); } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.close-connection(); return accept; } return reject; }
+        }
+        ConnectPanel {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 472px; height: 404px;
+            busy: root.busy; plex-waiting: root.plex-waiting; servers: root.plex-choices;
+            message: root.connection-message;
+            connect(url, user, credential, plex) => { root.connect(url, user, credential, plex); }
+            start-plex => { root.start-plex(); }
+            cancel-plex => { root.cancel-plex(); }
+            choose-plex(index) => { root.pick-plex(index); }
+            overlay: true; close => { root.close-connection(); }
+        }
+    }
+
+    if root.connected && root.lyrics-open: Rectangle {
+        x: 0; y: 0;
+        width: root.width; height: root.height - 80px;
+        background: #0b0b0f;
+        Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.glow-mask; colorize: root.theme-accent; image-fit: fill; }
+        TouchArea { }
+        IconButton {
+            x: parent.width - 48px; y: root.macos-overlay ? 24px : 14px; label: "Cerrar letras";
+            icon: @image-url("icons/x.svg"); activate => { root.lyrics-open = false; }
+        }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.lyrics-open = false; return accept; } return reject; }
+        }
+        Rectangle {
+            x: 40px; y: 52px; width: min(340px, (parent.width - 120px) * 0.4); height: parent.height - 80px;
+            property <length> poster-size: min(self.width, self.height - 72px);
+            Cover {
+                x: 0; y: (parent.height - self.height - 72px) / 2;
+                width: parent.poster-size; height: self.width; radius: 16px; artwork: root.large-artwork;
+            }
+            VerticalLayout {
+                x: 0; y: (parent.height + parent.poster-size - 72px) / 2 + 12px;
+                width: parent.width; height: 60px; alignment: start;
+                Text { text: root.now-title; color: #ffffff; font-size: 18px; font-weight: 600; overflow: elide; }
+                Text { text: root.now-artist; color: #ffffff8c; font-size: 14px; overflow: elide; }
+            }
+        }
+        Rectangle {
+            x: 88px + min(340px, (parent.width - 120px) * 0.4); y: 52px;
+            width: parent.width - self.x - 40px; height: parent.height - 80px;
+            property <int> active-line: root.active-lyric;
+            changed active-line => {
+                if (self.active-line < 0) {
+                    follow-state.reset();
+                    lyrics-scroll.viewport-y = 0px;
+                }
+            }
+            lyrics-scroll := ScrollView {
+                width: parent.width; height: parent.height;
+                viewport-height: max(self.visible-height, lines-layout.preferred-height);
+                viewport-width: self.visible-width;
+                horizontal-scrollbar-policy: always-off;
+                mouse-drag-pan-enabled: true;
+                scrolled => { follow-state.browse(); }
+                lines-layout := VerticalLayout {
+                    y: 0; width: lyrics-scroll.visible-width; height: self.preferred-height;
+                    alignment: start; spacing: 10px;
+                    if root.lyrics-lines.length > 0: Rectangle { height: lyrics-scroll.visible-height / 2 - 30px; }
+                    for line[index] in root.lyrics-lines: Rectangle {
+                        property <bool> selected: root.active-lyric == index;
+                        property <length> center-y: self.y + self.height / 2;
+                        // Read the active row's geometry after layout, never from a
+                        // property-change handler that can re-enter the repeater.
+                        Timer {
+                            interval: 32ms; running: parent.selected;
+                            triggered => { follow-state.track(parent.center-y); }
+                        }
+                        min-height: lyric-text.preferred-height + 12px;
+                        lyric-text := Text {
+                            y: 6px; width: parent.width; wrap: word-wrap;
+                            text: line.text; color: parent.selected ? #ffffff : line-hit.has-hover ? #ffffffa6 : #ffffff55;
+                            font-size: 24px; font-weight: 600;
+                            animate color { duration: 160ms; }
+                        }
+                        line-hit := TouchArea {
+                            enabled: root.can-seek;
+                            mouse-cursor: pointer;
+                            clicked => { follow-state.resume-at(parent.center-y); root.seek-seconds(line.time); }
+                            scroll-event(event) => { follow-state.browse(); return reject; }
+                        }
+                    }
+                    if root.lyrics-lines.length > 0: Rectangle { height: lyrics-scroll.visible-height / 2 - 30px; }
+                    if root.plain-lyrics != "": Text { text: root.plain-lyrics; wrap: word-wrap; color: #ffffffbf; font-size: 20px; font-weight: 500; }
+                    if root.lyrics-lines.length == 0 && root.plain-lyrics == "": Text {
+                        text: root.lyrics-loading ? "Cargando letras…" : root.lyrics-message;
+                        color: #ffffff99; font-size: 15px; wrap: word-wrap;
+                    }
+                }
+            }
+            follow-state := Rectangle {
+                width: 0; height: 0;
+                private property <bool> following: true;
+                private property <length> line-center;
+                private property <int> tracked-line: -1;
+                private property <length> target;
+                settle := Timer {
+                    interval: 260ms; running: false;
+                    triggered => { self.stop(); follow-state.follow-if-centered(); }
+                }
+                advance := Timer {
+                    interval: 16ms; running: false;
+                    triggered => {
+                        let difference = follow-state.target - lyrics-scroll.viewport-y;
+                        if (abs(difference) < 0.5px) {
+                            lyrics-scroll.viewport-y = follow-state.target;
+                            self.stop();
+                        } else {
+                            lyrics-scroll.viewport-y += difference * 0.24;
+                        }
+                    }
+                }
+                public function reset() {
+                    advance.stop(); settle.stop(); self.following = true; self.tracked-line = -1;
+                }
+                public function browse() {
+                    if (root.active-lyric >= 0) {
+                        self.following = false;
+                        advance.stop();
+                        settle.stop(); settle.start();
+                    }
+                }
+                public function follow-if-centered() {
+                    let center = -lyrics-scroll.viewport-y + lyrics-scroll.visible-height / 2;
+                    if (!self.following && root.active-lyric >= 0 &&
+                        abs(self.line-center - center) <= lyrics-scroll.visible-height * 0.16) {
+                        self.following = true;
+                    }
+                }
+                public function track(position: length) {
+                    if (self.tracked-line == root.active-lyric && self.line-center == position) { return; }
+                    self.tracked-line = root.active-lyric;
+                    self.line-center = position;
+                    if (self.following) {
+                        self.resume-at(position);
+                    } else if (!settle.running) {
+                        // Resume on the next line if the current one is already centered.
+                        self.follow-if-centered();
+                    }
+                }
+                public function resume-at(position: length) {
+                    self.following = true;
+                    settle.stop();
+                    self.target = clamp(lyrics-scroll.visible-height / 2 - position,
+                        min(0px, lyrics-scroll.visible-height - lyrics-scroll.viewport-height), 0px);
+                    if (abs(self.target - lyrics-scroll.viewport-y) >= 0.5px) {
+                        advance.start();
+                    } else {
+                        advance.stop();
+                    }
+                }
+            }
+        }
+    }
+
+    if root.connected && root.queue-open: Rectangle {
+        x: root.width - self.width; y: root.macos-overlay ? 38px : 0px;
+        width: 310px; height: root.height - self.y - 80px;
+        border-width: 1px; border-color: #ffffff1a; background: #14141b;
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px; spacing: 8px;
+            HorizontalLayout {
+                height: 32px;
+                Text { text: "Cola de reproducción"; color: #ffffff; font-size: 16px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                IconButton { icon: @image-url("icons/x.svg"); label: "Cerrar cola"; activate => { root.queue-open = false; } }
+            }
+            ListView {
+                for row[index] in root.queue-rows: Rectangle {
+                    height: 46px; border-radius: 8px; background: queue-hit.has-hover || index == root.queue-index ? #ffffff12 : transparent;
+                    VerticalLayout {
+                        padding-left: 8px; padding-right: 8px; alignment: center;
+                        Text { text: row.title; color: index == root.queue-index ? root.theme-accent : #ffffff; font-size: 13px; overflow: elide; }
+                        Text { text: row.artist; color: #ffffff80; font-size: 12px; overflow: elide; }
+                    }
+                    queue-hit := TouchArea { mouse-cursor: pointer; clicked => { root.play-queue-index(index); } }
+                }
+            }
+        }
+    }
+
+    if root.connected && root.activity-open: Rectangle {
+        x: 0; y: root.macos-overlay ? 38px : 0px;
+        width: root.width; height: root.height - self.y;
+        background: #00000099;
+        TouchArea { clicked => { root.activity-open = false; } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.activity-open = false; return accept; } return reject; }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 448px; height: min(parent.height - 48px, 540px); border-radius: 16px;
+            border-width: 1px; border-color: #ffffff1a; background: #19181e;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    height: 32px;
+                    Text {
+                        text: root.request-enabled ? "Solicitudes y descargas" : "Descargas";
+                        color: #ffffff; font-size: 18px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center;
+                    }
+                    IconButton { icon: @image-url("icons/x.svg"); label: "Cerrar actividad"; activate => { root.activity-open = false; } }
+                }
+                HorizontalLayout {
+                    height: 30px; spacing: 8px; alignment: start;
+                    for label[index] in ["Todas", "Activas", "Historial"]: Pill {
+                        label: label; selected: root.activity-filter == index;
+                        activate => { root.activity-filter = index; }
+                    }
+                }
+                if root.activity-error != "": Text {
+                    text: root.activity-error; color: #fda4af; font-size: 12px; wrap: word-wrap;
+                }
+                activity-scroll := ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    viewport-height: max(self.visible-height, activity-list.preferred-height);
+                    activity-list := VerticalLayout {
+                        y: 0; width: activity-scroll.visible-width; height: self.preferred-height;
+                        spacing: 6px; alignment: start;
+                    if root.activity-filter != 2 && root.local-title != "": ActivityCard {
+                        job: { title: root.local-title, artist: root.local-artist,
+                            status: root.local-progress < 0 ? "Descargando" : "Descargando · \{round(root.local-progress * 100)}%",
+                            id: "", detail: "", active: true, failed: false, progress: root.local-progress };
+                        accent: root.theme-accent; expandable: false;
+                    }
+                    for item in root.local-jobs: VerticalLayout {
+                        if root.activity-filter != 2 && item.id != root.local-id: ActivityCard {
+                            job: item; accent: root.theme-accent; expandable: false;
+                        }
+                    }
+                    for item[index] in root.activity-jobs: VerticalLayout {
+                        if root.activity-filter == 0 || (item.active ? root.activity-filter == 1 : root.activity-filter == 2): ActivityCard {
+                            job: item; accent: root.theme-accent; artwork: root.activity-covers[index];
+                            action(id, action) => { root.request-action(id, action); }
+                        }
+                    }
+                    if root.activity-jobs.length == 0 && root.local-jobs.length == 0: Text {
+                        height: 40px; text: "Sin actividad"; color: #ffffff73; font-size: 13px; vertical-alignment: center;
+                    }
+                    }
+                }
+            }
+        }
+    }
+    if root.connected && root.request-album-open: Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height; background: #000000b8;
+        function dismiss() { root.request-album-open = false; root.request-back(); shortcuts.focus(); }
+        TouchArea { clicked => { parent.dismiss(); } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { parent.dismiss(); return accept; } return reject; }
+        }
+        RequestAlbumPanel {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(640px, parent.width - 48px); height: min(parent.height * 0.82, 154px + max(130px, root.request-album-tracks.length * 58px + 16px));
+            album: root.request-album-info; artwork: root.request-album-cover; tracks: root.request-album-tracks;
+            loading: root.request-album-loading; available: root.request-album-available; message: root.request-album-message;
+            close => { parent.dismiss(); }
+            action(index, kind) => { root.request-result(index, kind); }
+        }
+    }
+    if root.connected && (root.spotlight-open || root.spotlight-transition > 0): Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        background: #08080c.with-alpha(0.78 * root.spotlight-transition);
+        TouchArea { enabled: root.spotlight-open; clicked => { root.spotlight-open = false; } }
+        palette := Rectangle {
+            property <length> resting-top: min(112px, parent.height / 6);
+            x: (parent.width - self.width) / 2;
+            y: self.resting-top - 9px * (1 - root.spotlight-transition);
+            opacity: root.spotlight-transition;
+            width: min(560px, parent.width - 48px);
+            height: root.spotlight-query == "" ? 72px : min(420px, parent.height - self.resting-top - 36px);
+            clip: true;
+            animate height { duration: 170ms; easing: ease-out; }
+            border-radius: 16px; border-width: 1px; border-color: #ffffff25; background: #191921;
+            TouchArea {}
+            property <int> selected-row: 0;
+            function queue-search() { search-delay.stop(); search-delay.start(); }
+            search-delay := Timer {
+                interval: 220ms; running: false;
+                triggered => {
+                    self.stop();
+                    if (root.spotlight-open) { root.spotlight-search(root.spotlight-query); }
+                }
+            }
+            FocusScope {
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) { root.spotlight-open = false; return accept; }
+                    if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                        palette.selected-row = clamp(palette.selected-row + (event.text == Key.DownArrow ? 1 : -1), 0, max(0, root.spotlight-rows.length - 1));
+                        results.viewport-y = clamp(-palette.selected-row * 60px + 3 * 60px, min(0px, results.visible-height - results.viewport-height), 0px);
+                        return accept;
+                    }
+                    return reject;
+                }
+                VerticalLayout {
+                    padding: 14px; spacing: 8px;
+                    SearchField {
+                        height: 44px; placeholder: "Buscar artistas, álbumes o canciones"; query <=> root.spotlight-query;
+                        property <bool> open: root.spotlight-open;
+                        function prepare() {
+                            palette.selected-row = 0;
+                            root.spotlight-query = "";
+                            root.spotlight-message = "";
+                            root.spotlight-rows = [];
+                            root.spotlight-art = [];
+                            self.focus-input();
+                        }
+                        init => { self.prepare(); }
+                        changed open => { if (self.open) { self.prepare(); } }
+                        edited => {
+                            palette.selected-row = 0;
+                            root.spotlight-message = self.query == "" ? "" : "Buscando…";
+                            root.spotlight-rows = [];
+                            root.spotlight-art = [];
+                            palette.queue-search();
+                        }
+                        accepted => { if (root.spotlight-open && root.spotlight-rows.length > 0) { root.spotlight-play(root.spotlight-query, palette.selected-row, root.stream-only); } }
+                    }
+                    if root.spotlight-message != "": Text { text: root.spotlight-message; color: #ffffffa6; font-size: 12px; }
+                    results := ListView {
+                        vertical-stretch: 1;
+                        for row[index] in root.spotlight-rows: Rectangle {
+                            height: row.heading == "" ? 54px : 80px;
+                            if row.heading != "": Text {
+                                x: 8px; y: 0; height: 26px; text: row.heading; font-weight: 600; letter-spacing: 1px;
+                                font-size: 10.5px; color: #ffffff70; vertical-alignment: center;
+                            }
+                            Rectangle {
+                                y: row.heading == "" ? 0px : 26px; height: 54px;
+                                border-radius: 8px; background: pick.has-hover || palette.selected-row == index ? #ffffff14 : transparent;
+                                Cover { x: 8px; y: 7px; width: 40px; height: 40px; radius: 8px; artwork: root.spotlight-art[index]; }
+                                VerticalLayout {
+                                    x: 60px; width: parent.width - 170px; height: parent.height; alignment: center;
+                                    Text { text: row.title; color: #f4f4f6; overflow: elide; font-size: 13px; font-weight: 600; }
+                                    Text { text: row.subtitle; color: #ffffff80; overflow: elide; font-size: 11px; }
+                                }
+                                Text {
+                                    x: parent.width - 105px; width: 95px; height: parent.height;
+                                    text: row.state != "" ? row.state : row.detail;
+                                    color: row.state != "" ? #6ee7b7 : #ffffff80; font-size: 11px; horizontal-alignment: right; vertical-alignment: center;
+                                }
+                                pick := TouchArea { enabled: root.spotlight-open; mouse-cursor: pointer; clicked => { root.spotlight-play(root.spotlight-query, index, root.stream-only); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+
+}

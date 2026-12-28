@@ -1,0 +1,315 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { QualityOption } from "widgets.slint";
+
+component SectionCard inherits Rectangle {
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: #ffffff12;
+    background: #14141b;
+    @children
+}
+
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback activate();
+    height: 36px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: danger ? #f8717140 : #ffffff18;
+    background: primary ? (hit.has-hover ? #ececf0 : #f4f4f6) :
+        hit.has-hover ? (danger ? #f8717126 : #ffffff14) : (danger ? #f871710f : #ffffff07);
+    animate background { duration: 140ms; }
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.activate(); } }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; alignment: center;
+        Text {
+            text: root.label; color: root.primary ? #14141b : root.danger ? #fda4af : #e9e9ef;
+            font-size: 12px; font-weight: 600; vertical-alignment: center;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+
+component Preference inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> active;
+    in property <color> accent;
+    callback change(bool);
+    height: 55px;
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-description: detail;
+    accessible-checkable: true;
+    accessible-checked: active;
+    accessible-action-default => { root.change(!active); }
+    border-radius: 8px;
+    background: hit.has-hover ? #ffffff06 : transparent;
+    VerticalLayout {
+        x: 0; width: parent.width - 56px; height: parent.height;
+        padding-left: 2px; spacing: 4px; alignment: center;
+        Text { text: root.label; color: #f4f4f6; font-size: 13px; font-weight: 600; }
+        Text { text: root.detail; color: #a2a2af; font-size: 11.5px; overflow: elide; }
+    }
+    Rectangle {
+        x: parent.width - 36px; width: 34px; height: 20px; border-radius: 10px;
+        background: root.active ? root.accent : #343440;
+        animate background { duration: 140ms; }
+        Rectangle {
+            x: root.active ? 17px : 3px; width: 14px; height: 14px; border-radius: 7px;
+            background: #ffffff;
+            animate x { duration: 140ms; }
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.change(!root.active); } }
+}
+
+component QualityChoices inherits VerticalLayout {
+    in property <bool> compact;
+    in property <bool> offline;
+    in property <color> accent;
+    in property <int> selected;
+    callback choose(int);
+    spacing: 7px;
+    for row in (root.compact ? 2 : 1): HorizontalLayout {
+        spacing: 7px; height: 55px;
+        for column in (root.compact ? 2 : 4): QualityOption {
+            property <int> option: row * 2 + column;
+            label: ["Original", "MP3 320", "MP3 192", "MP3 128"][self.option];
+            detail: root.offline
+                ? ["Sin pérdida", "Alta calidad", "Equilibrado", "Menos espacio"][self.option]
+                : ["Sin transcodificar", "Alta calidad", "Equilibrado", "Ahorro de datos"][self.option];
+            active: root.selected == self.option; accent: root.accent; bordered: true;
+            horizontal-stretch: 1; activate => { root.choose(self.option); }
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <color> accent;
+    in property <string> version;
+    in property <string> server-label;
+    in property <string> server-url;
+    in property <string> server-user;
+    in property <bool> transcoding;
+    in property <int> streaming-quality;
+    in property <int> download-quality;
+    in property <bool> prefer-offline;
+    in property <bool> scrobble;
+    in property <bool> force-original;
+    in property <string> relay-url;
+    in property <bool> relay-key-saved;
+    in property <bool> busy;
+    in property <string> message;
+    in property <bool> failed;
+    in property <string> cache-size;
+    in property <string> cache-items;
+    in property <int> initial-tab;
+    private property <int> tab: initial-tab;
+    private property <bool> compact: content-scroll.visible-width < 510px;
+    private property <bool> confirm-clear;
+    private property <bool> confirm-logout;
+    callback choose-quality(int, bool);
+    callback set-preference(string, bool);
+    callback save-relay(string, string);
+    callback action(string);
+
+    accessible-role: groupbox;
+    accessible-label: "Ajustes";
+    VerticalLayout {
+        padding-bottom: 14px; spacing: 18px;
+        Text {
+            text: "Ajustes"; color: #f4f4f6; font-size: 30px; font-weight: 700;
+            height: 42px; letter-spacing: -0.9px; vertical-alignment: center;
+        }
+        HorizontalLayout {
+            spacing: 24px; vertical-stretch: 1;
+            VerticalLayout {
+                width: 154px; spacing: 4px; alignment: start;
+                for item[index] in [
+                    { label: "Reproducción", icon: @image-url("icons/Volume2.svg") },
+                    { label: "Servidor y servicios", icon: @image-url("icons/server.svg") },
+                    { label: "Almacenamiento", icon: @image-url("icons/hard-drive.svg") },
+                ]: Rectangle {
+                    height: 40px; border-radius: 9px;
+                    accessible-role: AccessibleRole.tab; accessible-label: item.label; accessible-item-selected: root.tab == index;
+                    background: root.tab == index ? #ffffff12 : navigate.has-hover ? #ffffff08 : transparent;
+                    Rectangle {
+                        x: 0; width: 3px; height: 16px; border-radius: 1.5px;
+                        background: root.tab == index ? root.accent : transparent;
+                    }
+                    Image { x: 11px; width: 16px; height: 16px; source: item.icon; colorize: root.tab == index ? root.accent : #a4a4b1; }
+                    Text {
+                        x: 35px; height: parent.height; text: item.label; vertical-alignment: center;
+                        color: root.tab == index ? #ffffff : #b2b2bf; font-size: 12px; font-weight: 600;
+                    }
+                    navigate := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.tab = index;
+                            root.confirm-clear = false;
+                            root.confirm-logout = false;
+                            content-scroll.viewport-y = 0px;
+                            root.action(index == 2 ? "cache-stats" : "clear-message");
+                        }
+                    }
+                }
+            }
+            content-scroll := ScrollView {
+                horizontal-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                viewport-width: self.visible-width;
+                viewport-height: max(self.visible-height, content.preferred-height);
+                content := VerticalLayout {
+                    y: 0; width: min(content-scroll.visible-width, 800px); height: self.preferred-height;
+                    padding-right: 8px; padding-bottom: 18px; spacing: 12px; alignment: start;
+                    Text {
+                        text: root.tab == 0 ? "Reproducción" : root.tab == 1 ? "Servidor y servicios" : "Almacenamiento";
+                        color: #f4f4f6; font-size: 20px; font-weight: 700; height: 32px; vertical-alignment: center;
+                    }
+                    if root.message != "": Rectangle {
+                        height: notice.preferred-height + 18px; border-radius: 8px;
+                        background: root.failed ? #fb71851a : #34d3991a;
+                        notice := Text {
+                            x: 10px; y: 9px; width: parent.width - 20px; wrap: word-wrap;
+                            text: root.message; color: root.failed ? #fecdd3 : #a7f3d0; font-size: 12px;
+                        }
+                    }
+                    if root.tab == 0: SectionCard {
+                        height: root.transcoding ? (root.compact ? 368px : 244px) : 86px;
+                        VerticalLayout {
+                            padding: 16px; spacing: 9px; alignment: start;
+                            Text { text: "Calidad de audio"; color: #f4f4f6; font-size: 14px; font-weight: 600; }
+                            Text {
+                                text: root.transcoding ? "La calidad de streaming cambia a partir de la siguiente pista." : "Plex reproduce el archivo original.";
+                                color: #a5a5b2; font-size: 11.5px; wrap: word-wrap;
+                            }
+                            if root.transcoding: VerticalLayout {
+                                spacing: 6px; alignment: start;
+                                Text { text: "Streaming"; color: #c8c8d1; font-size: 11.5px; font-weight: 600; }
+                                QualityChoices {
+                                    compact: root.compact; accent: root.accent; selected: root.streaming-quality;
+                                    choose(index) => { root.choose-quality(index, false); }
+                                }
+                                Text { text: "Nuevas descargas"; color: #c8c8d1; font-size: 11.5px; font-weight: 600; }
+                                QualityChoices {
+                                    compact: root.compact; accent: root.accent; selected: root.download-quality; offline: true;
+                                    choose(index) => { root.choose-quality(index, true); }
+                                }
+                            }
+                        }
+                    }
+                    if root.tab == 0: SectionCard {
+                        height: root.transcoding ? 205px : 148px;
+                        VerticalLayout {
+                            padding: 16px; spacing: 0px; alignment: start;
+                            Text { text: "Origen y registro"; color: #f4f4f6; font-size: 14px; font-weight: 600; height: 20px; }
+                            Preference {
+                                label: "Preferir copia descargada"; detail: "Usa el archivo local cuando esté disponible.";
+                                active: root.prefer-offline; accent: root.accent;
+                                change(value) => { root.set-preference("offline", value); }
+                            }
+                            if root.transcoding: Preference {
+                                label: "Forzar original del servidor"; detail: "La próxima selección ignora la copia local y la transcodificación.";
+                                active: root.force-original; accent: root.accent;
+                                change(value) => { root.set-preference("original", value); }
+                            }
+                            Preference {
+                                label: "Registrar reproducciones"; detail: "Envía el historial de escucha al servidor de tu biblioteca.";
+                                active: root.scrobble; accent: root.accent;
+                                change(value) => { root.set-preference("scrobble", value); }
+                            }
+                        }
+                    }
+                    if root.tab == 1: SectionCard {
+                        height: root.confirm-logout ? 194px : 154px;
+                        VerticalLayout {
+                            padding: 16px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                height: 26px; spacing: 8px;
+                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: #34d399; }
+                                Text { text: root.server-label; color: #f4f4f6; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            Text { text: root.server-user + " · " + root.server-url; color: #a5a5b2; font-size: 12px; overflow: elide; }
+                            if root.confirm-logout: Text {
+                                text: "Se detendrá la reproducción y se guardará tu sesión para cuando vuelvas.";
+                                color: #fda4af; font-size: 11.5px; wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start; height: 36px;
+                                if !root.confirm-logout: Action { label: "Cambiar servidor"; enabled: !root.busy; activate => { root.action("connect-server"); } }
+                                if !root.confirm-logout: Action { label: "Comprobar conexión"; enabled: !root.busy; activate => { root.action("check-server"); } }
+                                if root.confirm-logout: Action { label: "Cancelar"; activate => { root.confirm-logout = false; } }
+                                Action {
+                                    label: root.confirm-logout ? "Confirmar cierre" : "Cerrar sesión"; danger: true; enabled: !root.busy;
+                                    activate => {
+                                        if (root.confirm-logout) { root.action("logout"); }
+                                        else { root.confirm-logout = true; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.tab == 1: SectionCard {
+                        height: 250px;
+                        VerticalLayout {
+                            padding: 16px; spacing: 7px; alignment: start;
+                            Text { text: "Music Request"; color: #f4f4f6; font-size: 14px; font-weight: 600; }
+                            Text { text: "Conecta el servicio para pedir música y seguir el progreso desde Inicio."; color: #a5a5b2; font-size: 11.5px; wrap: word-wrap; }
+                            Text { text: "URL del servicio"; color: #c8c8d1; font-size: 11.5px; font-weight: 600; }
+                            service-url := LineEdit { height: 32px; text: root.relay-url; placeholder-text: "https://solicitudes.ejemplo"; }
+                            Text { text: "Clave de API"; color: #c8c8d1; font-size: 11.5px; font-weight: 600; }
+                            service-key := LineEdit {
+                                height: 32px; input-type: password;
+                                placeholder-text: root.relay-key-saved ? "Clave guardada en el llavero" : "Opcional";
+                            }
+                            HorizontalLayout {
+                                height: 36px; spacing: 8px; alignment: end;
+                                Action {
+                                    label: "Guardar servicio"; primary: true; enabled: !root.busy;
+                                    activate => { root.save-relay(service-url.text, service-key.text); service-key.text = ""; }
+                                }
+                            }
+                        }
+                    }
+                    if root.tab == 2: SectionCard {
+                        height: root.confirm-clear ? 186px : 164px;
+                        VerticalLayout {
+                            padding: 16px; spacing: 9px; alignment: start;
+                            Text { text: "Caché local"; color: #f4f4f6; font-size: 14px; font-weight: 600; height: 22px; }
+                            Text { text: root.cache-size; color: #f4f4f6; font-size: 24px; font-weight: 700; }
+                            Text { text: root.confirm-clear ? "Las portadas y letras volverán a cargarse cuando las abras." : root.cache-items; color: #a5a5b2; font-size: 12px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                height: 36px; spacing: 8px; alignment: start;
+                                if root.confirm-clear: Action { label: "Cancelar"; activate => { root.confirm-clear = false; } }
+                                Action {
+                                    label: root.confirm-clear ? "Confirmar limpieza" : "Limpiar caché";
+                                    danger: true; enabled: !root.busy;
+                                    activate => {
+                                        if (root.confirm-clear) { root.confirm-clear = false; root.action("clear-cache"); }
+                                        else { root.confirm-clear = true; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.tab == 2: SectionCard {
+                        height: 78px;
+                        VerticalLayout {
+                            padding: 16px; spacing: 4px; alignment: center;
+                            Text { text: "Pulse Native"; color: #f4f4f6; font-size: 14px; font-weight: 600; }
+                            Text { text: root.version; color: #a5a5b2; font-size: 12px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
